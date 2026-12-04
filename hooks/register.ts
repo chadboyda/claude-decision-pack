@@ -31,7 +31,7 @@ export function register(on: On) {
     await $.command.register({
       name: 'decision-pack',
       description: 'Decision packs: list them, or `sync <project>` for the read-back steps',
-      argumentHint: '[status|sync <project>|due|local <project>]',
+      argumentHint: '[status|poll|sync <project>|due|local <project>]',
       immediate: true,
     })
     $.clock.every(REFRESH_MS, () => {
@@ -47,9 +47,10 @@ export function register(on: On) {
     let r
     if (sub === 'status') r = await dp($, ['status'])
     else if (sub === 'sync' && parts[1]) r = await dp($, ['sync-plan', parts[1]])
+    else if (sub === 'poll') r = await dp($, ['poll'])
     else if (sub === 'due') r = await dp($, ['due'])
     else if (sub === 'local' && parts[1]) r = await dp($, ['local', parts[1]])
-    else return { text: 'Usage: /decision-pack [status | sync <project> | due | local <project>]' }
+    else return { text: 'Usage: /decision-pack [status | poll | sync <project> | due | local <project>]' }
     await refresh($)
     return { text: r.ok ? r.out : `${sub} failed: ${r.out}` }
   })

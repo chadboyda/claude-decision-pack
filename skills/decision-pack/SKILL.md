@@ -54,14 +54,15 @@ decision-pack shrink <image>                               # under 600 KB, 1440 
 First pack for a project:
 1. `decision-pack render <project>` → page path, `files.json` map, seed batch files, capabilities.
 2. Load the platform skills `artifact-capabilities` and `artifact-design` if they exist and are not loaded this session (skip any that are not installed). Publish: Artifact `file_path=<page>`, `files=<files.json contents>`, `icon: "checklist"`, `capabilities` exactly as printed (db rules, user, `comments: {customAnchors: true}`, assets). If refused with `capabilities.comments: unavailable`, republish with `"comments": {}`; the page falls back to `data-comment-target` and region boxes in the response doc.
-3. `decision-pack register <project> <url>`.
+3. `decision-pack register <project> <url> --wake armed|not_armed` (the wake state the publish result reported; it records the publishing account too).
 4. Seed: `ArtifactData batch` with each `seed/batch-NNN.json` (`writes` entries carry `file_path`).
 5. `ArtifactComments watch` on the URL. Claim the watch only if the result says auto-replies are armed.
+5a. **Not armed** (any `"wake":{"state":"not_armed"}`, e.g. `reason: no_address` from the claude-artifacts MCP, which wakes only cloud sessions): create or update the one recurring poll right away, without asking. `CronCreate cron="*/2 * * * *" recurring: true`, prompt = the output of `decision-pack poll --cron-prompt`. Only one such cron per session: if one exists, leave it (it reads every pack each run). It stays silent until an answer lands.
 6. Verify once: `ArtifactData list` of `decisions` and `responses`, plus `list` with `as_level: "view"`. Say in one line what was and was not exercised.
 
 Later sends: no page republish. Upload new PNGs with `Artifact publish asset:true url=<pack> file_paths=[...]`, write each `asset_url` into pack.json, get fresh versions of BOTH collections (`ArtifactData list meta` and `list decisions`), save them as `{"meta/pack": 2, "decisions/Q-1": 3}` and run `decision-pack seed <project> --versions <file>`, then batch. An existing doc written without its pin makes the whole batch write nothing, so seed refuses a versions map with no `meta/pack`; pass `--no-meta` for a card-only re-seed.
 
-**Send to Claude only wakes a session whose watch is armed.** In a session that did not publish the pack, arm it as `references/runtime.md` "Watch ownership" says. Until a watch is armed, answers still save and the next sync picks them up.
+**Send to Claude only wakes a session whose watch is armed.** Prefer the built-in Artifact tools: their publish arms a local watch. The claude-artifacts MCP never arms one in a local session. In a session that did not publish the pack, arm it as `references/runtime.md` "Watch ownership" says; whenever it stays unarmed, step 5a's poll cron covers it. `decision-pack poll` lists every registered pack in every home (slug, account, last synced answer); packs owned by another claude.ai account are skipped and named "unreadable from this account: switch back or share".
 
 ### 7. Todo Watch (optional desk view)
 Only when `todo_watch_bin` is configured. `decision-pack tw-link <project>` prints, per card, the TaskCreate description (`A) … (recommended)` lines that the Todo Watch parser reads), the `tw task when … --waiting-on-you --under` and `tw task attach … --caption` commands (1440 first, so it is the cover). Then store the ids: `decision-pack tw-link <project> --set Q-2 --task '#N' --ledger L<n>`.
@@ -99,7 +100,7 @@ Chat answers: `decision-pack ingest <project> --text "<the user's words>" --appl
 Defaults apply only inside `sync-plan --apply`, after the page answers are read, so an answer given before the deadline always wins. Never run `decision-pack due` on its own to apply anything: without `--responses` it only reports what is past due and says "run sync first". A past-due two-way, ungated default applies, is logged `source: default`, and the user gets one line. A default never counts as the user's answer: any later page answer wins. One-way doors never apply by default; the status line flags them after 24 h.
 
 ## Hooks
-`decision-pack hook session-start` (SessionStart) prints, into context, each published pack with open or unclosed cards and what is past due. `decision-pack hook stop` (Stop) blocks once when the final message asks the user a question in chat with no pack link. Both ship in `hooks/hooks.json`. The hooks module `hooks/register.ts` adds a status line of open decisions and the `/decision-pack` command, which lists packs.
+`decision-pack hook session-start` (SessionStart) prints, into context, each published pack with open or unclosed cards (in every home) and what is past due, names packs another account owns instead of polling them, and, when any pack has open cards, says to create the poll cron of step 5a (a new session has no armed watch). `decision-pack hook stop` (Stop) blocks once when the final message asks the user a question in chat with no pack link. Both ship in `hooks/hooks.json`. The hooks module `hooks/register.ts` adds a status line of open decisions and the `/decision-pack` command, which lists packs.
 
 ## Hard rules
 - No decision question in chat text. One line plus the link.

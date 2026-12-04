@@ -79,6 +79,8 @@ Source of truth on disk: `<home>/<project>/pack.json`. The db `decisions/<id>` d
     "template_version": {"type": "string"},
     "artifact_url": {"type": ["string", "null"]},
     "owner_session": {"type": ["string", "null"]},
+    "account": {"type": ["string", "null"], "description": "claude.ai account id that published the page (register)"},
+    "unreadable_from": {"type": "array", "items": {"type": "string"}, "description": "account ids that got not found (poll --unreadable)"},
     "done_without_asking": {"type": "array", "items": {
       "type": "object", "required": ["text", "words", "date_local", "source"],
       "properties": {"text": {"type": "string"}, "words": {"type": "string"},
@@ -305,7 +307,8 @@ Page code:
 1. First pack for a project: `decision-pack render <project>` copies `assets/pack.html` and writes the `files` map (shots) and `seed.json`. Publish with the capabilities above, icon `checklist`. Record the URL in `<home>/registry.json` and `pack.json`.
 2. Later sends: no page republish. Upload new PNGs with `Artifact publish asset:true file_paths` (25 per call), write `asset_url` into pack.json, then re-run `decision-pack seed`.
 3. `decision-pack seed <project>` writes ArtifactData batch files (50 writes and 1 MiB per batch, split otherwise). The session runs `ArtifactData batch` with each file. Existing docs use `if_version` from a fresh read.
-4. `ArtifactComments watch` on the URL. Confirm the result says auto-replies are armed. Never claim a watch the result did not confirm.
+4. `ArtifactComments watch` on the URL. Confirm the result says auto-replies are armed. Never claim a watch the result did not confirm. `decision-pack register <project> <url> --wake armed|not_armed` records the publishing account; anything but armed prints the poll step.
+4a. Not armed (the claude-artifacts MCP always answers `wake: not_armed, reason: no_address` to a local session; only cloud sessions can be woken there): the main session creates or updates one recurring CronCreate (`*/2 * * * *`) whose prompt is `decision-pack poll --cron-prompt`. Each run: `decision-pack poll --json` (only the packs to watch; when none are left, the run deletes the cron), then one `db_query` on `responses` per pack with `watch: true`, filtered `answered_at > last_answer_at`. Nothing new: no output. New rows: `sync-plan`. A query that fails with not found: `decision-pack poll --unreadable <project>`. See runtime.md "Watch ownership" for what arms a wake.
 5. Verify once: `ArtifactData list` of `decisions` and `responses`, plus a `list` with `as_level: "view"`. Report in one line what was and was not exercised.
 
 ### 8.3 Todo Watch link (optional desk view)
@@ -333,7 +336,7 @@ Say "ok" to take all my picks.
 ```
 
 ### 8.5 Read back (`/decision-pack sync <project>`)
-Runs on a Send to Claude wake-up, at session start for every pack in registry.json, before any new ask, and when the user says "answered".
+Runs on a Send to Claude wake-up, on a poll run that found new responses (8.2 step 4a), at session start for every pack in every home's registry.json, before any new ask, and when the user says "answered". Packs whose recorded `account` is not the current claude.ai account (or that list it in `unreadable_from`) are never polled; the SessionStart hook names them "unreadable from this account: switch back or share".
 1. `ArtifactData query` on `responses`, `order_by answered_at asc`.
 2. For each response where `answered_at > decisions/<id>.synced_answer_at`: map it (8.6), then record it (8.7).
 3. `ArtifactComments read` for threads. Threads anchored `Q-2:...` map to that card. Reply and resolve only threads sent to Claude. Name open plain-comment threads to the user in one line.
@@ -388,7 +391,7 @@ decision-pack/
     example-pack.md                 a text-only review section rewritten as a pack
   assets/pack.html                  the one page template
   bin/decision-pack                 #!/bin/sh wrapper: exec python3 -I "<plugin>/lib/dp.py" "$@"
-  lib/dp.py                         subcommands: init, check, add, shoot, mark, pair, crop, shrink, viewed, lint, render, seed, ingest, record, mirrored, outcome, due, status, sync-plan, tw-link, local, register, sent, hook
+  lib/dp.py                         subcommands: init, check, add, shoot, mark, pair, crop, shrink, viewed, lint, render, seed, ingest, record, mirrored, outcome, due, status, sync-plan, tw-link, local, register, poll, sent, hook
   lib/schema.py                     pack.json validation (stdlib only)
   lib/vendor/                       shoot.py, annotate.py, _page.py (pinned)
   lib/test_dp.py, lib/test_page.py  unit and headless page tests (section 11)
@@ -402,6 +405,7 @@ decision-pack/
 Data:
 ```
 <home>/registry.json              project → artifact URL, owner session, template version
+                                  (homes: the active one, config `home`, ~/.decision-pack; poll reads all)
 <home>/decisions.jsonl            global answer log
 <home>/<project>/pack.json
 <home>/<project>/shots/*.png, *.callouts.json, crops/
@@ -434,6 +438,7 @@ Unit (`cd lib && python3 -m pytest -q test_page.py test_dp.py`):
 7. Seed: 120 writes split into 3 batches, each under 50 writes and 1 MiB.
 8. Todo Watch description: the generated text has `A) … (recommended)` lines. With `DP_TW_PARSER_DIR` set, a test runs the real parser (detail.py `decision_field`) on it and gets 3 options with the right pick.
 9. check: a rule in a memory note and a ledger line are found, with the user's words and date; transcript search reads user turns only.
+9a. Poll and accounts: `poll` lists packs from the active home and ~/.decision-pack with slug, account and last synced answer; closed packs are summarized, not watched; `register` records the account and keeps the first one; a pack from another account (or marked `--unreadable`) is skipped and the SessionStart hook flags it "unreadable from this account: switch back or share"; the hook asks for the `*/2` poll cron only when a pack has open cards.
 
 Page (Playwright, headless, local file, no runtime):
 10. At 390 and 1440, light and dark: no horizontal scroll; read-only banner shows; cards render from an inlined test pack; 10 s timeout message shows when db never answers.

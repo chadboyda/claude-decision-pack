@@ -84,7 +84,21 @@ def root() -> Path:
     return opt_path("DECISION_PACK_HOME", "home") or Path.home() / ".decision-pack"
 
 
+def pack_homes():
+    """Every home packs may live in, active one first: the active home, the configured `home`, and
+    ~/.decision-pack (where packs land when a session ran without the config or with another
+    $DECISION_PACK_HOME). `poll`, `status` and the SessionStart hook read all of them."""
+    configured = config().get("home")
+    homes = (root(), Path(os.path.expandvars(configured)).expanduser() if configured else None,
+             Path.home() / ".decision-pack")
+    return list(dict.fromkeys(h for h in homes if h))
+
+
 def pack_dir(project: str) -> Path:
+    """The folder of an existing pack in any home, else a new one in the active home."""
+    for h in pack_homes():
+        if (h / project / "pack.json").exists():
+            return h / project
     return root() / project
 
 
@@ -96,8 +110,20 @@ def log_path() -> Path:
     return root() / "decisions.jsonl"
 
 
-def registry_path() -> Path:
-    return root() / "registry.json"
+def registry_path(home=None) -> Path:
+    return (home or root()) / "registry.json"
+
+
+def current_account():
+    """The claude.ai account this machine is signed in to: `oauthAccount.accountUuid` in Claude Code's
+    ~/.claude.json ($CLAUDE_CONFIG_DIR/.claude.json when set). An id only, never a name or email. None when
+    unknown, and then no pack is treated as another account's."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    p = Path(base).expanduser() / ".claude.json" if base else Path.home() / ".claude.json"
+    try:
+        return (json.loads(p.read_text()).get("oauthAccount") or {}).get("accountUuid") or None
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def memory_dir():
@@ -958,13 +984,102 @@ def tw_description(pack, d):
 
 # ---------- status ----------
 
-def all_packs():
-    out = []
-    for p in sorted(root().glob("*/pack.json")):
-        pk = read_json(p)
-        if pk:
-            out.append(pk)
+def homed_packs():
+    """(home, pack) for every pack in every home (pack_homes); a project in two homes counts once, from the first."""
+    out, seen = [], set()
+    for h in pack_homes():
+        for p in sorted(h.glob("*/pack.json")):
+            pk = read_json(p)
+            if pk and pk.get("project") not in seen:
+                seen.add(pk.get("project"))
+                out.append((h, migrate(pk)))
     return out
+
+
+def all_packs():
+    return [pk for _, pk in homed_packs()]
+
+
+def is_open(d):
+    return d.get("status") in ("open", "needs_material")
+
+
+def is_unclosed(d):
+    """Decided, but a mirror (log, Todo Watch, page) is still to do."""
+    return d.get("status") in ("decided", "defaulted") and \
+        not all((d.get("mirrors") or {}).get(k) for k in ("log", "todo_watch", "page"))
+
+
+# ---------- poll (fallback when Send to Claude cannot wake this session) ----------
+
+POLL_CRON = "*/2 * * * *"
+
+
+def slug_of(url):
+    m = re.search(r"/artifact/([A-Za-z0-9_-]+)", url or "")
+    return m.group(1) if m else None
+
+
+def pack_state(home, pk, reg, me):
+    """One registered pack, as poll and the SessionStart hook see it. `watch` is true for a pack this
+    account can read that still has open cards (only those can get new answers)."""
+    url = pk.get("artifact_url") or (reg.get(pk["project"]) or {}).get("artifact_url")
+    ds = decisions(pk)
+    synced = [d["synced_answer_at"] for d in ds if d.get("synced_answer_at")]
+    acct = pk.get("account")
+    other = bool(me and ((acct and acct != me) or me in (pk.get("unreadable_from") or [])))
+    open_ids = [d["id"] for d in ds if is_open(d)]
+    return {"project": pk["project"], "home": str(home), "url": url, "slug": slug_of(url), "account": acct,
+            "last_answer_at": max(synced) if synced else None, "open": open_ids,
+            "unclosed": [d["id"] for d in ds if is_unclosed(d)], "other_account": other,
+            "watch": bool(url and open_ids and not other)}
+
+
+def registered(me):
+    """[(pack, state)] for every published pack in every home; each home's registry is read once."""
+    regs, out = {}, []
+    for home, pk in homed_packs():
+        if home not in regs:
+            regs[home] = read_json(registry_path(home), {}) or {}
+        st = pack_state(home, pk, regs[home], me)
+        if st["url"]:
+            out.append((pk, st))
+    return out
+
+
+UNREADABLE = "unreadable from this account: switch back or share"
+
+
+def poll_setup_line():
+    return (f"Create or update the one decision-pack poll cron (CronCreate cron='{POLL_CRON}' recurring, prompt = "
+            "the output of `decision-pack poll --cron-prompt`; one per session, it covers every pack).")
+
+
+def cron_prompt():
+    return (f"decision-pack poll. Run `{PLUGIN / 'bin' / 'decision-pack'} poll --json`. If `watch` is empty, delete this "
+            "cron (CronDelete) and end the turn with no text. For each pack in `watch`, run db_query "
+            "(mcp__claude-artifacts__db_query, or ArtifactData query) with slug=<slug>, collection=responses, "
+            "orderBy {field: answered_at, direction: asc}, limit 100, and where [{field: answered_at, op: >, value: "
+            "<last_answer_at>}] (no where when last_answer_at is null). If every query returns 0 documents, end the turn "
+            "with no text at all. If a query returns documents, run `decision-pack sync-plan <project>` and do its steps "
+            "for that pack, then tell the user in one line. If a query fails with not found or forbidden, run "
+            "`decision-pack poll --unreadable <project>` and say nothing.")
+
+
+def poll_text(me, rows):
+    live = [r for r in rows if r["watch"]]
+    other = [r for r in rows if r["other_account"]]
+    closed = [r for r in rows if not r["open"] and not r["other_account"]]
+    out = [f"decision-pack poll · account {me or 'unknown'} · {len(live)} to watch"]
+    for r in live:
+        when = f"{r['last_answer_at']} ({fmt_local(r['last_answer_at'])})" if r["last_answer_at"] else "none"
+        out.append(f"watch {r['project']} slug={r['slug']} account={r['account'] or 'unknown'} "
+                   f"last_answer_at={when} open={','.join(r['open']) or '-'} home={r['home']}")
+    for r in other:
+        out.append(f"skip  {r['project']} slug={r['slug']} account={r['account'] or 'unknown'}: {UNREADABLE}")
+    if closed:
+        out.append(f"closed ({len(closed)}): " + ", ".join(r["project"] for r in closed))
+    return "\n".join(out)
 
 
 def status_summary():
@@ -974,8 +1089,7 @@ def status_summary():
     now = now_utc()
     for pk in all_packs():
         for d in pk.get("decisions") or []:
-            st = d.get("status")
-            if st in ("open", "needs_material"):
+            if is_open(d):
                 n_open += 1
                 if d.get("default_at") and defaultable(d) and d.get("default_key"):
                     t = parse_iso(d["default_at"])
@@ -983,11 +1097,9 @@ def status_summary():
                         next_due = t
                 if d.get("door") == "one_way" and d.get("sent_at") and now - parse_iso(d["sent_at"]) > dt.timedelta(hours=24):
                     stuck.append(d["id"])
-            elif st in ("decided", "defaulted"):
+            elif d.get("status") in ("decided", "defaulted"):
                 n_dec += 1
-                m = d.get("mirrors") or {}
-                if not (m.get("log") and m.get("todo_watch") and m.get("page")):
-                    not_closed += 1
+                not_closed += is_unclosed(d)
     bits = [f"{n_open} open"]
     if next_due:
         bits.append(f"next due {clock(_local(next_due))}")
@@ -1404,7 +1516,7 @@ def cmd_status(a):
     print(s["line"])
     for pk in all_packs():
         ds = decisions(pk)
-        o = sum(1 for d in ds if d.get("status") in ("open", "needs_material"))
+        o = sum(1 for d in ds if is_open(d))
         print(f"- {pk['project']}: {o} open, {len(ds) - o} closed · {pk.get('artifact_url') or 'not published'}")
         for d in ds:
             m = d.get("mirrors") or {}
@@ -1421,7 +1533,9 @@ def cmd_sync_plan(a):
             f"0. ArtifactComments watch url={url}. Read the result. If auto-replies are NOT armed (any session that did not"
             f" publish this pack), republish the page so Send to Claude wakes this session: Artifact publish"
             f" file_path={pack_dir(a.project) / 'site' / 'index.html'} url={url} (no capabilities field: that keeps them)."
-            " If that is not possible, ask the user in one line to paste the pack link. Never claim a watch the result did not confirm.",
+            " If that is not possible, ask the user in one line to paste the pack link. Never claim a watch the result did not confirm."
+            " Still not armed (for example wake not_armed, reason no_address, from the claude-artifacts MCP, which wakes only"
+            " cloud sessions): " + poll_setup_line(),
             f"1. ArtifactData query url={url} collection=responses query={{order_by:{{field:answered_at,direction:asc}},limit:1000}} out_dir={outbox(a.project)}/read",
             f"2. decision-pack sync-plan {a.project} --responses {outbox(a.project)}/read/responses --apply"
             "  (records their answers first, then applies any past-due default; never run due on its own)",
@@ -1470,15 +1584,38 @@ def cmd_local(a):
 
 
 def cmd_register(a):
-    reg = read_json(registry_path(), {}) or {}
     pack = load_pack(a.project)
+    home = pack_dir(a.project).parent
+    reg = read_json(registry_path(home), {}) or {}
     pack["artifact_url"] = a.url
     if a.session:
         pack["owner_session"] = a.session
+    pack["account"] = a.account or pack.get("account") or current_account()
     save_pack(pack)
-    reg[a.project] = {"artifact_url": a.url, "owner_session": a.session, "template_version": TEMPLATE_VERSION}
-    write_json(registry_path(), reg)
-    print(f"{a.project} -> {a.url}")
+    reg[a.project] = {"artifact_url": a.url, "owner_session": pack.get("owner_session"), "template_version": TEMPLATE_VERSION}
+    write_json(registry_path(home), reg)
+    print(f"{a.project} -> {a.url} · account {pack['account'] or 'unknown'}")
+    if a.wake != "armed":
+        print("Wake not armed: Send to Claude will not wake this session. " + poll_setup_line())
+
+
+def cmd_poll(a):
+    if a.cron_prompt:
+        print(cron_prompt())
+        return
+    me = current_account()
+    if a.unreadable:
+        pack = load_pack(a.unreadable)
+        if me and me not in pack.setdefault("unreadable_from", []):
+            pack["unreadable_from"].append(me)
+            save_pack(pack)
+        print(f"{a.unreadable}: unreadable from account {me or 'unknown'}; poll skips it")
+        return
+    rows = [st for _, st in registered(me)]
+    if a.json:  # what the cron run needs, compact: it is read every 2 minutes
+        print(json.dumps({"watch": [{k: r[k] for k in ("project", "slug", "last_answer_at")} for r in rows if r["watch"]]}))
+    else:
+        print(poll_text(me, rows))
 
 
 def cmd_sent(a):
@@ -1558,33 +1695,34 @@ def hook_stop(hook_input):
 
 def hook_session_start():
     """SessionStart hook: plain stdout goes into the model's context. Names each pack to read back,
-    past-due defaults (never applied here) and the watch to arm."""
-    reg = read_json(registry_path(), {}) or {}
-    lines = []
-    for pk in all_packs():
-        url = pk.get("artifact_url") or (reg.get(pk["project"]) or {}).get("artifact_url")
-        if not url:
+    past-due defaults (never applied here), packs another account owns (never polled), and the poll cron
+    to set up, since a session that did not publish a pack is not woken by Send to Claude."""
+    rows = registered(current_account())
+    lines, other = [], []
+    for pk, st in rows:
+        if not (st["open"] or st["unclosed"]):
             continue
-        ds = decisions(pk)
-        open_n = sum(1 for d in ds if d.get("status") in ("open", "needs_material"))
-        unclosed = [d["id"] for d in ds if d.get("status") in ("decided", "defaulted")
-                    and not all((d.get("mirrors") or {}).get(k) for k in ("log", "todo_watch", "page"))]
-        if not open_n and not unclosed:
+        if st["other_account"]:
+            other.append(f"- {st['project']} ({st['url']}): {UNREADABLE}")
             continue
         r = due(pk, responses=None)
-        bits = [f"{open_n} open"]
+        bits = [f"{len(st['open'])} open"]
         if r["past_due"]:
             bits.append(f"past due: {', '.join(r['past_due'])}")
         if r["stuck"]:
             bits.append(f"one-way waiting 24 h+: {', '.join(r['stuck'])}")
-        if unclosed:
-            bits.append(f"not closed: {', '.join(unclosed)}")
-        lines.append(f"- {pk['project']} ({' · '.join(bits)}): run `decision-pack sync-plan {pk['project']}` and do "
-                     f"its steps (step 0 arms the Send to Claude watch on {url}).")
-    if not lines:
-        return ""
-    return ("decision-pack: the user may have answered on these pages. Before any new ask, read them back. "
-            "Defaults apply only inside sync-plan --apply, after their answers.\n" + "\n".join(lines))
+        if st["unclosed"]:
+            bits.append(f"not closed: {', '.join(st['unclosed'])}")
+        lines.append(f"- {st['project']} ({' · '.join(bits)}): run `decision-pack sync-plan {st['project']}` and do its steps.")
+    out = []
+    if lines:
+        out.append("decision-pack: the user may have answered on these pages. Before any new ask, read them back. "
+                   "Defaults apply only inside sync-plan --apply, after their answers.\n" + "\n".join(lines))
+    if any(st["watch"] for _, st in rows):
+        out.append("Send to Claude wakes only a session with an armed watch, and a new session has none. " + poll_setup_line())
+    if other:
+        out.append("decision-pack: published under another claude.ai account, so not polled:\n" + "\n".join(other))
+    return "\n".join(out)
 
 
 def cmd_hook(a):
@@ -1668,7 +1806,15 @@ def main(argv=None):
     p.set_defaults(fn=cmd_tw_link)
     p = sub.add_parser("local", help="view-only local HTML copy"); p.add_argument("project"); p.set_defaults(fn=cmd_local)
     p = sub.add_parser("register", help="record the published URL")
-    p.add_argument("project"); p.add_argument("url"); p.add_argument("--session"); p.set_defaults(fn=cmd_register)
+    p.add_argument("project"); p.add_argument("url"); p.add_argument("--session")
+    p.add_argument("--account", help="claude.ai account id that published it (default: this machine's sign-in)")
+    p.add_argument("--wake", choices=["armed", "not_armed"],
+                   help="the wake state the publish or watch reported; anything but armed prints the poll cron step")
+    p.set_defaults(fn=cmd_register)
+    p = sub.add_parser("poll", help="every registered pack in every home, for the fallback poll cron")
+    p.add_argument("--json", action="store_true"); p.add_argument("--cron-prompt", action="store_true")
+    p.add_argument("--unreadable", metavar="PROJECT", help="record that this account cannot read the pack")
+    p.set_defaults(fn=cmd_poll)
     p = sub.add_parser("hook", help="settings.json command hooks: session-start (context) and stop (chat-question check)")
     p.add_argument("event", choices=["session-start", "stop"]); p.set_defaults(fn=cmd_hook)
     p = sub.add_parser("sent", help="stamp sent_at on open cards after telling the user")

@@ -21,12 +21,12 @@ Spec: `SPEC.md`. How Claude runs it: `skills/decision-pack/SKILL.md`.
   (`meta/pack`, `decisions/*`); answers go to `responses/<id>`. Light and dark, phone first.
 - `bin/decision-pack` → `lib/dp.py` — `init, check, add, shoot, mark, pair, crop, shrink, viewed,
   lint, render, seed, ingest, record, mirrored, outcome, due, status, sync-plan, tw-link, local,
-  register, sent, hook`. Stdlib plus Pillow; `shoot` needs Playwright with Chromium.
+  register, poll, sent, hook`. Stdlib plus Pillow; `shoot` needs Playwright with Chromium.
 - `lib/schema.py` — pack.json checks. `lib/vendor/` — pinned copies of the screenshot and
   annotation helpers (`shoot.py`, `annotate.py`, `_page.py`).
 - `hooks/hooks.json` — a SessionStart hook (names packs to read back) and a Stop hook (flags a chat
   question with no pack link), plus `hooks/register.ts`: a status line ("3 open · next due 5:00 PM
-  EST · 1 not closed", UI only) and `/decision-pack [status | sync <project> | due | local <project>]`.
+  EST · 1 not closed", UI only) and `/decision-pack [status | poll | sync <project> | due | local <project>]`.
 - Tests: `cd lib && python3 -m pytest -q test_page.py test_dp.py` (unit tests plus headless page tests).
 
 ## Requirements
@@ -73,7 +73,7 @@ Config file: `${XDG_CONFIG_HOME:-~/.config}/decision-pack/config.json`
 
 | Key | Env override | Default | What it does |
 |---|---|---|---|
-| `home` | `DECISION_PACK_HOME` | `~/.decision-pack` | Where packs, the answer log and the registry live. |
+| `home` | `DECISION_PACK_HOME` | `~/.decision-pack` | Where new packs, the answer log and the registry live. `poll`, `status` and the SessionStart hook also read packs left in `~/.decision-pack`, and any command finds a pack by name in either. |
 | `timezone` | `DP_TIMEZONE` | the system's local zone | IANA zone for every time label. Labels use the zone's own abbreviation (EST, CET, …). |
 | `ledger_path` | `DP_LEDGER` | off | A markdown file of standing rules. `check` searches it; answers on cards with a `standing_rule` append a line to it. |
 | `memory_dir` | `DP_MEMORY_DIR` | off | A folder of markdown notes `check` searches for earlier decisions. |
@@ -103,14 +103,33 @@ template accepts both.
 ## Hooks
 The plugin registers both hooks in `hooks/hooks.json`; nothing to add to settings.json.
 - `session-start` prints into context each published pack with open or unclosed cards, what is past
-  due, and the `sync-plan` command to run. It never applies a default.
+  due, and the `sync-plan` command to run. It never applies a default. Packs another claude.ai account
+  published are listed as "unreadable from this account: switch back or share" and never polled. When
+  any pack has open cards, it tells the session to create the poll cron (below).
 - `stop` blocks the end of a turn once when the final message asks the user a question in chat
   ("…?", "Want me to…", "Should I…") with no pack link. The retry carries `stop_hook_active`, so it
   can never loop.
 
 ## Send to Claude needs an armed watch
 Send to Claude posts a comment; it wakes a session only when that session's watch on the pack is
-armed. Publishing arms it. `ArtifactComments watch` arms it only for a link the user pasted. So a
-later session runs step 0 of `decision-pack sync-plan <project>`: watch, read the result, and if it is
-not armed, republish the page (same file and url, no `capabilities`) or ask the user to paste the
-link. Without an armed watch the answers still save on the page, and the next sync picks them up.
+armed.
+- Claude Code's built-in Artifact tools arm a local watch when the session publishes (claude.ai login,
+  Claude Code 2.1.228+). `ArtifactComments watch` arms it only for a link the user pasted.
+- The claude-artifacts MCP server can wake only cloud sessions. From a local session its publish and
+  watch always answer `"wake":{"reason":"no_address","state":"not_armed"}`. Remote Control does not
+  change that.
+
+When a publish or watch is not armed, the session registers it with `--wake not_armed` and keeps one
+recurring cron (every 2 minutes) whose prompt is `decision-pack poll --cron-prompt`. Each run reads
+`decision-pack poll --json` (every pack with open cards, in every home, that this account can read:
+slug and last synced answer time), queries each one's `responses` for anything newer, and ends
+silently when there is nothing. When no pack is left to watch, the run deletes the cron. No
+hard-coded slugs: a pack registered later is picked up on the next run. `decision-pack poll` (no
+flag) lists every registered pack with its slug, account and last synced answer for a person to read.
+
+## Accounts
+A pack is private to the claude.ai account that published it. `register` records that account's id
+(from `~/.claude.json`, never the email). After you switch accounts, `poll` and the SessionStart hook
+skip packs owned by the other account and say "unreadable from this account: switch back or share".
+A pack registered before accounts were recorded is marked by the poll the first time a read fails
+(`decision-pack poll --unreadable <project>`).

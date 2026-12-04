@@ -23,12 +23,12 @@ FIX = HERE / "fixtures"
 # Optional: point DP_TW_PARSER_DIR at a Todo Watch daemon folder (holding detail.py) to run its real parser.
 TW_DETAIL = Path(os.environ["DP_TW_PARSER_DIR"]) if os.environ.get("DP_TW_PARSER_DIR") else None
 ENV_KEYS = ("DECISION_PACK_HOME", "XDG_CONFIG_HOME", "DP_TIMEZONE", "DP_LEDGER", "DP_MEMORY_DIR",
-            "DP_TRANSCRIPTS_DIR", "DP_NOW", "DP_TW_BIN", "DP_STOP_HOOK")
+            "DP_TRANSCRIPTS_DIR", "DP_NOW", "DP_TW_BIN", "DP_STOP_HOOK", "CLAUDE_CONFIG_DIR")
 
 
 def isolate(tmp):
     """Point every setting at tmp, with an empty config dir and a fixed zone. Returns the old values."""
-    old = {k: os.environ.get(k) for k in ENV_KEYS}
+    old = {k: os.environ.get(k) for k in ENV_KEYS + ("HOME",)}
     os.environ["DECISION_PACK_HOME"] = str(tmp)
     os.environ["XDG_CONFIG_HOME"] = str(Path(tmp) / "config")
     os.environ["DP_TIMEZONE"] = "America/New_York"
@@ -38,6 +38,8 @@ def isolate(tmp):
     os.environ["DP_TW_BIN"] = "/bin/false"
     os.environ.pop("DP_NOW", None)
     os.environ.pop("DP_STOP_HOOK", None)
+    os.environ["HOME"] = str(Path(tmp) / "home")  # keeps the real ~/.decision-pack and ~/.claude.json out
+    os.environ.pop("CLAUDE_CONFIG_DIR", None)
     return old
 
 
@@ -670,6 +672,120 @@ class TestReviewFixes(Base):
             dp.main(["sync-plan", "sample"])
         self.assertIn("0. ArtifactComments watch", out.getvalue())
         self.assertIn("never run due on its own", out.getvalue())
+
+
+class TestPollAndAccounts(Base):
+    """Fallback poll across every pack home, and packs owned by another claude.ai account."""
+
+    def run_dp(self, *args):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            dp.main(list(args))
+        return out.getvalue()
+
+    def sign_in(self, account):
+        """What Claude Code writes to ~/.claude.json for the signed-in claude.ai account."""
+        cj = Path(os.environ["HOME"]) / ".claude.json"
+        cj.parent.mkdir(parents=True, exist_ok=True)
+        cj.write_text(json.dumps({"oauthAccount": {"accountUuid": account, "emailAddress": "x@y.z"}}))
+
+    def poll_json(self):
+        return json.loads(self.run_dp("poll", "--json"))["watch"]
+
+    def second_home_pack(self, project="other"):
+        """A pack in ~/.decision-pack, the home a session lands in when it ran without the config."""
+        os.environ["DECISION_PACK_HOME"] = str(Path(os.environ["HOME"]) / ".decision-pack")
+        pk = sample()
+        pk["project"] = project
+        dp.save_pack(pk)
+        self.run_dp("register", project, "https://claude.ai/artifact/SlugTwo")
+        os.environ["DECISION_PACK_HOME"] = self.tmp
+
+    def test_current_account_reads_claude_json(self):
+        self.assertIsNone(dp.current_account())
+        self.sign_in("acct-1")
+        self.assertEqual(dp.current_account(), "acct-1")
+        cfg = Path(self.tmp) / "claude-cfg"
+        cfg.mkdir()
+        (cfg / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "acct-2"}}))
+        os.environ["CLAUDE_CONFIG_DIR"] = str(cfg)
+        self.assertEqual(dp.current_account(), "acct-2")
+
+    def test_register_records_account_and_wake(self):
+        self.sign_in("acct-1")
+        out = self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        self.assertIn("Wake not armed", out)
+        self.assertIn("poll --cron-prompt", out)
+        pk = dp.load_pack("sample")
+        self.assertEqual(pk["account"], "acct-1")
+        self.assertEqual(dp.read_json(dp.registry_path())["sample"]["artifact_url"], "https://claude.ai/artifact/SlugOne")
+        out = self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne", "--wake", "armed")
+        self.assertNotIn("Wake not armed", out)
+        self.sign_in("acct-2")  # a later re-register keeps the publishing account
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        self.assertEqual(dp.load_pack("sample")["account"], "acct-1")
+
+    def test_poll_lists_every_home(self):
+        self.sign_in("acct-1")
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        self.second_home_pack()
+        pk = dp.load_pack("sample")
+        pk["decisions"][0]["synced_answer_at"] = "2026-12-04T22:47:19.631Z"
+        dp.save_pack(pk)
+        rows = {r["project"]: r for r in self.poll_json()}
+        self.assertEqual(rows, {"sample": {"project": "sample", "slug": "SlugOne", "last_answer_at": "2026-12-04T22:47:19.631Z"},
+                                "other": {"project": "other", "slug": "SlugTwo", "last_answer_at": None}})
+        text = self.run_dp("poll")
+        self.assertIn("2 to watch", text)
+        self.assertIn("watch other slug=SlugTwo account=acct-1 last_answer_at=none", text)
+        self.assertIn("home=" + str(Path(os.environ["HOME"]) / ".decision-pack"), text)
+        # a pack outside the active home still loads by name
+        self.assertEqual(dp.load_pack("other")["project"], "other")
+
+    def test_closed_packs_are_summarized_not_watched(self):
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        pk = dp.load_pack("sample")
+        for d in pk["decisions"]:
+            d["status"] = "decided"
+            d["mirrors"] = {"log": True, "todo_watch": True, "page": True}
+        dp.save_pack(pk)
+        text = self.run_dp("poll")
+        self.assertIn("0 to watch", text)
+        self.assertIn("closed (1): sample", text)
+        self.assertEqual(dp.hook_session_start(), "")
+
+    def test_other_account_is_flagged_not_polled(self):
+        self.sign_in("old-acct")
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        self.sign_in("new-acct")
+        self.assertEqual(self.poll_json(), [])
+        self.assertIn("unreadable from this account: switch back or share", self.run_dp("poll"))
+        out = dp.hook_session_start()
+        self.assertIn("unreadable from this account: switch back or share", out)
+        self.assertNotIn("sync-plan sample", out)
+        self.assertNotIn("CronCreate", out)
+
+    def test_unreadable_marks_legacy_pack(self):
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        pk = dp.load_pack("sample")
+        pk.pop("account")  # a pack registered before accounts were recorded
+        dp.save_pack(pk)
+        self.sign_in("new-acct")
+        self.assertEqual(len(self.poll_json()), 1)
+        self.run_dp("poll", "--unreadable", "sample")
+        self.assertEqual(self.poll_json(), [])
+        self.assertIn("sample slug=SlugOne account=unknown: unreadable from this account", self.run_dp("poll"))
+
+    def test_session_start_asks_for_the_poll_cron(self):
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        out = dp.hook_session_start()
+        self.assertIn("decision-pack sync-plan sample", out)
+        self.assertIn("CronCreate cron='*/2 * * * *'", out)
+        prompt = self.run_dp("poll", "--cron-prompt")
+        self.assertIn("db_query", prompt)
+        self.assertIn("no text at all", prompt)
+        self.assertIn("poll --json", prompt)
+        self.assertIn("CronDelete", prompt)
 
 
 class TestImages(Base):
