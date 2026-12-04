@@ -733,11 +733,19 @@ class TestPollAndAccounts(Base):
         pk["decisions"][0]["synced_answer_at"] = "2026-12-04T22:47:19.631Z"
         dp.save_pack(pk)
         rows = {r["project"]: r for r in self.poll_json()}
-        self.assertEqual(rows, {"sample": {"project": "sample", "slug": "SlugOne", "last_answer_at": "2026-12-04T22:47:19.631Z"},
-                                "other": {"project": "other", "slug": "SlugTwo", "last_answer_at": None}})
+        # Q-2 and Q-3 of sample never synced, so the cron reads all its responses (since null); poll --new filters
+        self.assertEqual(rows, {"sample": {"project": "sample", "slug": "SlugOne", "since": None},
+                                "other": {"project": "other", "slug": "SlugTwo", "since": None}})
+        for d in pk["decisions"]:
+            d["synced_answer_at"] = "2026-12-04T22:47:19.631Z"
+        pk["decisions"][1]["synced_answer_at"] = "2026-12-04T22:40:00Z"
+        dp.save_pack(pk)
+        # the oldest synced answer among watched cards, less the 10-minute look-back
+        self.assertEqual({r["project"]: r["since"] for r in self.poll_json()}["sample"], "2026-12-04T22:30:00Z")
         text = self.run_dp("poll")
         self.assertIn("2 to watch", text)
         self.assertIn("watch other slug=SlugTwo account=acct-1 last_answer_at=none", text)
+        self.assertIn("watch sample slug=SlugOne account=acct-1 last_answer_at=2026-12-04T22:47:19.631Z", text)
         self.assertIn("home=" + str(Path(os.environ["HOME"]) / ".decision-pack"), text)
         # a pack outside the active home still loads by name
         self.assertEqual(dp.load_pack("other")["project"], "other")
@@ -774,7 +782,83 @@ class TestPollAndAccounts(Base):
         self.assertEqual(len(self.poll_json()), 1)
         self.run_dp("poll", "--unreadable", "sample")
         self.assertEqual(self.poll_json(), [])
-        self.assertIn("sample slug=SlugOne account=unknown: unreadable from this account", self.run_dp("poll"))
+        self.assertIn("sample slug=SlugOne account=unknown: could not be read from this account", self.run_dp("poll"))
+        self.assertIn("could not be read from this account", dp.hook_session_start())
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")  # after sharing: watch again
+        self.assertEqual(len(self.poll_json()), 1)
+
+    def test_unreadable_without_a_known_account_still_sticks(self):
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        self.run_dp("poll", "--unreadable", "sample")  # no ~/.claude.json: account unknown
+        self.assertEqual(self.poll_json(), [])
+
+    def test_new_url_takes_the_current_account(self):
+        self.sign_in("old-acct")
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        self.sign_in("new-acct")
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugNew")  # republished after the switch
+        self.assertEqual(dp.load_pack("sample")["account"], "new-acct")
+        self.assertEqual([r["slug"] for r in self.poll_json()], ["SlugNew"])
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugNew", "--account", "acct-x")
+        self.assertEqual(dp.load_pack("sample")["account"], "acct-x")
+
+    def test_poll_new_drops_synced_answers(self):
+        pk = dp.load_pack("sample")
+        pk["decisions"][0]["synced_answer_at"] = "2026-12-04T22:00:00Z"
+        dp.save_pack(pk)
+        docs = json.dumps([{"decision_id": "Q-1", "answered_at": "2026-12-04T22:00:00Z"},
+                           {"decision_id": "Q-1", "answered_at": "2026-12-04T22:05:00Z"},
+                           {"decision_id": "Q-2", "answered_at": "2026-12-04T21:00:00Z"}])
+        new = json.loads(self.run_dp("poll", "--new", "sample", docs))
+        self.assertEqual([(r["decision_id"], r["answered_at"]) for r in new],
+                         [("Q-2", "2026-12-04T21:00:00Z"), ("Q-1", "2026-12-04T22:05:00Z")])
+
+    def test_recently_decided_pack_stays_watched(self):
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        pk = dp.load_pack("sample")
+        for d in pk["decisions"]:
+            d.update(status="decided", synced_answer_at="2026-12-04T22:00:00Z",
+                     outcome={"decided_at": "2026-12-04T22:00:00Z"}, mirrors={"log": True, "todo_watch": True, "page": True})
+        dp.save_pack(pk)
+        os.environ["DP_NOW"] = "2026-12-05T00:00:00Z"
+        self.assertEqual(self.poll_json()[0]["since"], "2026-12-04T21:50:00Z")  # the page lets them change an answer
+        os.environ["DP_NOW"] = "2026-12-20T00:00:00Z"
+        self.assertEqual(self.poll_json(), [])
+
+    def test_broken_files_are_named_not_fatal(self):
+        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        (Path(self.tmp) / "broken").mkdir()
+        (Path(self.tmp) / "broken" / "pack.json").write_text("{bad")
+        out = json.loads(self.run_dp("poll", "--json"))
+        self.assertEqual([r["project"] for r in out["watch"]], ["sample"])
+        self.assertIn("broken", out["errors"][0])
+        self.assertIn("skipped files that are not readable packs", dp.hook_session_start())
+        cj = Path(os.environ["HOME"]) / ".claude.json"
+        cj.parent.mkdir(parents=True, exist_ok=True)
+        cj.write_text("{not json")
+        self.assertIsNone(dp.current_account())
+
+    def test_writes_follow_a_pack_in_another_home(self):
+        second = Path(os.environ["HOME"]) / ".decision-pack"
+        os.environ["DECISION_PACK_HOME"] = str(second)
+        pk = sample()
+        pk["project"] = "other"
+        dp.save_pack(pk)
+        os.environ["DECISION_PACK_HOME"] = self.tmp
+        self.run_dp("register", "other", "https://claude.ai/artifact/SlugTwo")
+        self.assertFalse((Path(self.tmp) / "other").exists())
+        self.assertIn("other", dp.read_json(second / "registry.json"))
+        self.assertEqual(dp.outbox("other"), second / "other" / "outbox")
+        dp.record("other", "Q-1", "A", answered_at="2026-12-04T22:00:00Z", use_tw=False)
+        self.assertTrue((second / "decisions.jsonl").exists())
+        self.assertFalse(dp.log_path().exists())
+        self.assertEqual(dp.last_choice("other", "Q-1"), "A")  # read_log reads every home
+
+    def test_configured_home_is_searched(self):
+        cfg = dp.config_path()
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps({"home": "$HOME/cfg-home"}))
+        self.assertEqual(dp.pack_homes()[1], Path(os.environ["HOME"]) / "cfg-home")
 
     def test_session_start_asks_for_the_poll_cron(self):
         self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")

@@ -106,8 +106,10 @@ def pack_path(project: str) -> Path:
     return pack_dir(project) / "pack.json"
 
 
-def log_path() -> Path:
-    return root() / "decisions.jsonl"
+def log_path(home=None) -> Path:
+    """The answer log of one home (default: the active one). record() writes to the pack's own home;
+    read_log() reads every home, so a pack found outside the active home keeps its history."""
+    return (home or root()) / "decisions.jsonl"
 
 
 def registry_path(home=None) -> Path:
@@ -122,7 +124,10 @@ def current_account():
     p = Path(base).expanduser() / ".claude.json" if base else Path.home() / ".claude.json"
     try:
         return (json.loads(p.read_text()).get("oauthAccount") or {}).get("accountUuid") or None
-    except (OSError, ValueError, AttributeError):
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, AttributeError) as e:
+        print(f"decision-pack: could not read the claude.ai account from {p} ({e}); account checks are off", file=sys.stderr)
         return None
 
 
@@ -183,15 +188,17 @@ def save_pack(pack):
 
 def read_log():
     rows = []
-    try:
-        for line in log_path().read_text().splitlines():
+    for home in pack_homes():
+        try:
+            lines = log_path(home).read_text().splitlines()
+        except FileNotFoundError:
+            continue
+        for line in lines:
             if line.strip():
                 try:
                     rows.append(migrate(json.loads(line)))
                 except ValueError:
                     pass
-    except FileNotFoundError:
-        pass
     return rows
 
 
@@ -740,8 +747,9 @@ def record(project, did, choice_key=None, kind="pick", source="page", words="", 
     else:
         row_standing = False
     row["standing"] = row_standing
-    log_path().parent.mkdir(parents=True, exist_ok=True)
-    with open(log_path(), "a") as fh:
+    log = log_path(pack_dir(project).parent)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as fh:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     mirrors["log"] = True
     if decided:
@@ -984,14 +992,23 @@ def tw_description(pack, d):
 
 # ---------- status ----------
 
-def homed_packs():
-    """(home, pack) for every pack in every home (pack_homes); a project in two homes counts once, from the first."""
+def homed_packs(bad=None):
+    """(home, pack) for every pack in every home (pack_homes); a project in two homes counts once, from the
+    first. A file that is not a pack is skipped, and named in `bad` when given, so one broken file cannot
+    take down poll, status or the SessionStart hook."""
     out, seen = [], set()
     for h in pack_homes():
         for p in sorted(h.glob("*/pack.json")):
-            pk = read_json(p)
-            if pk and pk.get("project") not in seen:
-                seen.add(pk.get("project"))
+            try:
+                pk = json.loads(p.read_text())
+            except (OSError, ValueError) as e:
+                pk = e
+            if not isinstance(pk, dict) or not pk.get("project"):
+                if bad is not None:
+                    bad.append(f"{p}: {pk if isinstance(pk, Exception) else 'not a pack (no project)'}")
+                continue
+            if pk["project"] not in seen:
+                seen.add(pk["project"])
                 out.append((h, migrate(pk)))
     return out
 
@@ -1020,27 +1037,49 @@ def slug_of(url):
     return m.group(1) if m else None
 
 
+RECENT = dt.timedelta(days=7)    # a decided card stays watched this long: the page lets the user change it
+LOOK_BACK = dt.timedelta(minutes=10)  # answers that reach the db late, or from a device with a skewed clock
+
+
+def account_key(me):
+    return me or "unknown"
+
+
 def pack_state(home, pk, reg, me):
-    """One registered pack, as poll and the SessionStart hook see it. `watch` is true for a pack this
-    account can read that still has open cards (only those can get new answers)."""
+    """One registered pack, as poll and the SessionStart hook see it. `watch` is true for a pack this account
+    can read with a card that can still get an answer: open, or decided in the last 7 days (the page lets the
+    user change it). `since` is the cron's query floor: the oldest last-synced answer among those cards, less
+    LOOK_BACK, or None (read all) while one of them has never synced. `poll --new` drops what is already synced."""
     url = pk.get("artifact_url") or (reg.get(pk["project"]) or {}).get("artifact_url")
     ds = decisions(pk)
-    synced = [d["synced_answer_at"] for d in ds if d.get("synced_answer_at")]
-    acct = pk.get("account")
-    other = bool(me and ((acct and acct != me) or me in (pk.get("unreadable_from") or [])))
+    now = now_utc()
     open_ids = [d["id"] for d in ds if is_open(d)]
+    recent = [d for d in ds if d.get("status") in ("decided", "defaulted") and
+              (d.get("outcome") or {}).get("decided_at") and now - parse_iso(d["outcome"]["decided_at"]) < RECENT]
+    watched = [d for d in ds if d["id"] in open_ids] + recent
+    all_synced = [d["synced_answer_at"] for d in ds if d.get("synced_answer_at")]
+    synced = [parse_iso(d["synced_answer_at"]) for d in watched if d.get("synced_answer_at")]
+    since = iso(min(synced) - LOOK_BACK) if synced and len(synced) == len(watched) else None
+    acct = pk.get("account")
+    unreadable = account_key(me) in (pk.get("unreadable_from") or [])
+    other = bool(me and acct and acct != me)
     return {"project": pk["project"], "home": str(home), "url": url, "slug": slug_of(url), "account": acct,
-            "last_answer_at": max(synced) if synced else None, "open": open_ids,
-            "unclosed": [d["id"] for d in ds if is_unclosed(d)], "other_account": other,
-            "watch": bool(url and open_ids and not other)}
+            "last_answer_at": max(all_synced, key=parse_iso) if all_synced else None, "since": since, "open": open_ids,
+            "unclosed": [d["id"] for d in ds if is_unclosed(d)], "other_account": other, "unreadable": unreadable,
+            "watch": bool(url and watched and not other and not unreadable)}
 
 
-def registered(me):
+def registered(me, bad=None):
     """[(pack, state)] for every published pack in every home; each home's registry is read once."""
     regs, out = {}, []
-    for home, pk in homed_packs():
+    for home, pk in homed_packs(bad):
         if home not in regs:
-            regs[home] = read_json(registry_path(home), {}) or {}
+            try:
+                regs[home] = read_json(registry_path(home), {}) or {}
+            except ValueError as e:
+                regs[home] = {}
+                if bad is not None:
+                    bad.append(f"{registry_path(home)}: {e}")
         st = pack_state(home, pk, regs[home], me)
         if st["url"]:
             out.append((pk, st))
@@ -1048,6 +1087,7 @@ def registered(me):
 
 
 UNREADABLE = "unreadable from this account: switch back or share"
+UNREADABLE_MARKED = "could not be read from this account: share it, then run decision-pack register {project} {url} to watch it again"
 
 
 def poll_setup_line():
@@ -1056,27 +1096,31 @@ def poll_setup_line():
 
 
 def cron_prompt():
-    return (f"decision-pack poll. Run `{PLUGIN / 'bin' / 'decision-pack'} poll --json`. If `watch` is empty, delete this "
-            "cron (CronDelete) and end the turn with no text. For each pack in `watch`, run db_query "
-            "(mcp__claude-artifacts__db_query, or ArtifactData query) with slug=<slug>, collection=responses, "
-            "orderBy {field: answered_at, direction: asc}, limit 100, and where [{field: answered_at, op: >, value: "
-            "<last_answer_at>}] (no where when last_answer_at is null). If every query returns 0 documents, end the turn "
-            "with no text at all. If a query returns documents, run `decision-pack sync-plan <project>` and do its steps "
-            "for that pack, then tell the user in one line. If a query fails with not found or forbidden, run "
-            "`decision-pack poll --unreadable <project>` and say nothing.")
+    dp_bin = PLUGIN / "bin" / "decision-pack"
+    return (f"decision-pack poll. Run `{dp_bin} poll --json`. If it fails or its output is not JSON, tell the user in one "
+            "line with the error and keep this cron. If `watch` is [], delete this cron (CronDelete) and end the turn with "
+            "no text. For each pack in `watch`, run db_query (mcp__claude-artifacts__db_query, or ArtifactData query) with "
+            "slug=<slug>, collection=responses, orderBy {field: answered_at, direction: asc}, limit 100, and where "
+            "[{field: answered_at, op: >, value: <since>}] (no where when since is null). For each query with documents, "
+            f"run `{dp_bin} poll --new <project> '<JSON list of {{decision_id, answered_at}} from those documents>'`. "
+            "If every query returned 0 documents or every --new printed `[]`, end the turn with no text at all. When --new "
+            "lists answers, run `decision-pack sync-plan <project>` and do its steps for that pack, then tell the user in "
+            f"one line. If a query fails with not found or forbidden, run `{dp_bin} poll --unreadable <project>` and say "
+            "nothing. Any other failure: tell the user in one line and keep this cron.")
 
 
 def poll_text(me, rows):
     live = [r for r in rows if r["watch"]]
-    other = [r for r in rows if r["other_account"]]
-    closed = [r for r in rows if not r["open"] and not r["other_account"]]
+    other = [r for r in rows if r["other_account"] or r["unreadable"]]
+    closed = [r for r in rows if not r["watch"] and r not in other]
     out = [f"decision-pack poll · account {me or 'unknown'} · {len(live)} to watch"]
     for r in live:
         when = f"{r['last_answer_at']} ({fmt_local(r['last_answer_at'])})" if r["last_answer_at"] else "none"
         out.append(f"watch {r['project']} slug={r['slug']} account={r['account'] or 'unknown'} "
                    f"last_answer_at={when} open={','.join(r['open']) or '-'} home={r['home']}")
     for r in other:
-        out.append(f"skip  {r['project']} slug={r['slug']} account={r['account'] or 'unknown'}: {UNREADABLE}")
+        why = UNREADABLE if r["other_account"] else UNREADABLE_MARKED.format(**r)
+        out.append(f"skip  {r['project']} slug={r['slug']} account={r['account'] or 'unknown'}: {why}")
     if closed:
         out.append(f"closed ({len(closed)}): " + ", ".join(r["project"] for r in closed))
     return "\n".join(out)
@@ -1124,6 +1168,10 @@ def normalize_responses(src):
         if isinstance(raw, dict):
             raw = raw.get("documents") or raw.get("docs") or raw.get("results") or [raw]
         docs = raw or []
+    return normalize_responses_list(docs)
+
+
+def normalize_responses_list(docs):
     out = []
     for doc in docs:
         if not isinstance(doc, dict):
@@ -1587,10 +1635,13 @@ def cmd_register(a):
     pack = load_pack(a.project)
     home = pack_dir(a.project).parent
     reg = read_json(registry_path(home), {}) or {}
+    same_page = pack.get("artifact_url") == a.url
     pack["artifact_url"] = a.url
     if a.session:
         pack["owner_session"] = a.session
-    pack["account"] = a.account or pack.get("account") or current_account()
+    # The publishing account belongs to the page: a new URL is a new page, published by whoever is signed in now.
+    pack["account"] = a.account or (pack.get("account") if same_page else None) or current_account()
+    pack.pop("unreadable_from", None)  # registering again is how access is re-checked
     save_pack(pack)
     reg[a.project] = {"artifact_url": a.url, "owner_session": pack.get("owner_session"), "template_version": TEMPLATE_VERSION}
     write_json(registry_path(home), reg)
@@ -1606,16 +1657,31 @@ def cmd_poll(a):
     me = current_account()
     if a.unreadable:
         pack = load_pack(a.unreadable)
-        if me and me not in pack.setdefault("unreadable_from", []):
-            pack["unreadable_from"].append(me)
+        marks = pack.setdefault("unreadable_from", [])
+        if account_key(me) not in marks:
+            marks.append(account_key(me))
             save_pack(pack)
-        print(f"{a.unreadable}: unreadable from account {me or 'unknown'}; poll skips it")
+        print(f"{a.unreadable}: unreadable from account {account_key(me)}; poll skips it until "
+              f"decision-pack register {a.unreadable} <url>")
         return
-    rows = [st for _, st in registered(me)]
+    if a.new:
+        project, docs = a.new
+        try:
+            seen = json.loads(docs)
+        except ValueError as e:
+            die(f"--new needs a JSON list of {{decision_id, answered_at}}: {e}")
+        print(json.dumps([{"decision_id": r.get("decision_id"), "answered_at": r.get("answered_at")}
+                          for r in sync_plan(load_pack(project), normalize_responses_list(seen))]))
+        return
+    bad = []
+    rows = [st for _, st in registered(me, bad)]
     if a.json:  # what the cron run needs, compact: it is read every 2 minutes
-        print(json.dumps({"watch": [{k: r[k] for k in ("project", "slug", "last_answer_at")} for r in rows if r["watch"]]}))
+        out = {"account": me, "watch": [{k: r[k] for k in ("project", "slug", "since")} for r in rows if r["watch"]]}
+        if bad:
+            out["errors"] = bad
+        print(json.dumps(out))
     else:
-        print(poll_text(me, rows))
+        print(poll_text(me, rows) + "".join(f"\nunreadable file: {b}" for b in bad))
 
 
 def cmd_sent(a):
@@ -1697,13 +1763,15 @@ def hook_session_start():
     """SessionStart hook: plain stdout goes into the model's context. Names each pack to read back,
     past-due defaults (never applied here), packs another account owns (never polled), and the poll cron
     to set up, since a session that did not publish a pack is not woken by Send to Claude."""
-    rows = registered(current_account())
+    me, bad = current_account(), []
+    rows = registered(me, bad)
     lines, other = [], []
     for pk, st in rows:
         if not (st["open"] or st["unclosed"]):
             continue
-        if st["other_account"]:
-            other.append(f"- {st['project']} ({st['url']}): {UNREADABLE}")
+        if st["other_account"] or st["unreadable"]:
+            why = UNREADABLE if st["other_account"] else UNREADABLE_MARKED.format(**st)
+            other.append(f"- {st['project']} ({st['url']}): {why}")
             continue
         r = due(pk, responses=None)
         bits = [f"{len(st['open'])} open"]
@@ -1721,7 +1789,9 @@ def hook_session_start():
     if any(st["watch"] for _, st in rows):
         out.append("Send to Claude wakes only a session with an armed watch, and a new session has none. " + poll_setup_line())
     if other:
-        out.append("decision-pack: published under another claude.ai account, so not polled:\n" + "\n".join(other))
+        out.append("decision-pack: not polled from this claude.ai account:\n" + "\n".join(other))
+    if bad:
+        out.append("decision-pack: skipped files that are not readable packs:\n" + "\n".join(f"- {b}" for b in bad))
     return "\n".join(out)
 
 
@@ -1814,6 +1884,8 @@ def main(argv=None):
     p = sub.add_parser("poll", help="every registered pack in every home, for the fallback poll cron")
     p.add_argument("--json", action="store_true"); p.add_argument("--cron-prompt", action="store_true")
     p.add_argument("--unreadable", metavar="PROJECT", help="record that this account cannot read the pack")
+    p.add_argument("--new", nargs=2, metavar=("PROJECT", "JSON"),
+                   help="of these responses ([{decision_id, answered_at}]), print the ones not synced yet")
     p.set_defaults(fn=cmd_poll)
     p = sub.add_parser("hook", help="settings.json command hooks: session-start (context) and stop (chat-question check)")
     p.add_argument("event", choices=["session-start", "stop"]); p.set_defaults(fn=cmd_hook)

@@ -121,9 +121,10 @@ armed.
 
 When a publish or watch is not armed, the session registers it with `--wake not_armed` and keeps one
 recurring cron (every 2 minutes) whose prompt is `decision-pack poll --cron-prompt`. Each run reads
-`decision-pack poll --json` (every pack with open cards, in every home, that this account can read:
-slug and last synced answer time), queries each one's `responses` for anything newer, and ends
-silently when there is nothing. When no pack is left to watch, the run deletes the cron. No
+`decision-pack poll --json` (every pack in every home that this account can read, with an open card
+or one decided in the last 7 days: slug and a `since` time), queries each one's `responses` from
+`since`, keeps only unsynced answers with `decision-pack poll --new`, and ends silently when there
+is nothing. When no pack is left to watch, the run deletes the cron. No
 hard-coded slugs: a pack registered later is picked up on the next run. `decision-pack poll` (no
 flag) lists every registered pack with its slug, account and last synced answer for a person to read.
 
@@ -132,4 +133,5 @@ A pack is private to the claude.ai account that published it. `register` records
 (from `~/.claude.json`, never the email). After you switch accounts, `poll` and the SessionStart hook
 skip packs owned by the other account and say "unreadable from this account: switch back or share".
 A pack registered before accounts were recorded is marked by the poll the first time a read fails
-(`decision-pack poll --unreadable <project>`).
+(`decision-pack poll --unreadable <project>`); registering it again clears the mark. Each home keeps
+its own `decisions.jsonl`: answers are logged in the pack's home, and every home's log is read.
