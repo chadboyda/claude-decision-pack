@@ -1104,7 +1104,7 @@ def cron_prompt():
             "[{field: answered_at, op: >, value: <since>}] (no where when since is null). For each query with documents, "
             f"run `{dp_bin} poll --new <project> '<JSON list of {{decision_id, answered_at}} from those documents>'`. "
             "If every query returned 0 documents or every --new printed `[]`, end the turn with no text at all. When --new "
-            "lists answers, run `decision-pack sync-plan <project>` and do its steps for that pack, then tell the user in "
+            f"lists answers, run `{dp_bin} sync-plan <project>` and do its steps for that pack, then tell the user in "
             f"one line. If a query fails with not found or forbidden, run `{dp_bin} poll --unreadable <project>` and say "
             "nothing. Any other failure: tell the user in one line and keep this cron.")
 
@@ -1670,6 +1670,8 @@ def cmd_poll(a):
             seen = json.loads(docs)
         except ValueError as e:
             die(f"--new needs a JSON list of {{decision_id, answered_at}}: {e}")
+        if isinstance(seen, dict):  # a whole query result
+            seen = seen.get("documents") or seen.get("docs") or seen.get("results") or [seen]
         print(json.dumps([{"decision_id": r.get("decision_id"), "answered_at": r.get("answered_at")}
                           for r in sync_plan(load_pack(project), normalize_responses_list(seen))]))
         return
