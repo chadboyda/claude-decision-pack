@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -236,7 +237,7 @@ class TestFlow(DaemonCase):
 
     def test_sent_at_only_does_not_queue(self):
         self.answer()
-        self.app.queue.mark_synced("sample")
+        self.app.queue.mark_synced(self.app.queue.answer_marks("sample"))
         r = store.read_response(dp.pack_dir("sample"), "Q-1")["data"]
         r["sent_at"] = "2026-12-07T20:00:00.000Z"
         st, _ = self.req("PUT", "/api/p/sample/responses/Q-1", {"data": r}, self.page_headers())
@@ -337,6 +338,62 @@ class TestFlow(DaemonCase):
         t.join(5)
         self.assertFalse(t.is_alive(), "the monitor must stop before the test env is restored")
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+
+    def test_listening_and_send_delivery_follow_live_sessions(self):
+        self.answer()
+        st, j = self.req("GET", "/api/p/sample/listening", headers=self.page_headers())
+        self.assertEqual((st, j), (200, {"listening": False}))
+        self.assertEqual(self.req("POST", "/api/p/sample/send", {"text": "go"}, self.page_headers())[1]["delivery"], "queued")
+        self.app.hello("S2", self.tmp, "mod")
+        self.assertEqual(self.req("GET", "/api/p/sample/listening", headers=self.page_headers())[1], {"listening": True})
+        self.assertEqual(self.req("POST", "/api/p/sample/send", {"text": "go"}, self.page_headers())[1]["delivery"], "routed")
+        self.assertEqual(self.req("GET", "/api/p/sample/listening", headers={"X-DP": "1"})[0], 403)  # token needed
+
+    def test_monitor_of_a_dead_claude_is_not_live(self):
+        sleeper = subprocess.Popen(["sleep", "30"])
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "GHOST"
+        os.environ["CLAUDE_PID"] = str(sleeper.pid)
+        stop = threading.Event()
+        t = threading.Thread(target=daemon_ctl.monitor, kwargs={"out": io.StringIO(), "stop": stop}, daemon=True)
+        try:
+            t.start()
+            self.assertEqual(self.wait_for(lambda: self.app.live()), {"GHOST"})
+            self.assertEqual(self.app.route("sample"), None)  # owner is S1; GHOST's cwd is the cwd of this process
+            sleeper.kill()
+            sleeper.wait()
+            self.assertEqual(self.wait_for(lambda: not self.app.live(), 3.0), True)  # gone at once, not after a ping
+            t.join(20)  # the monitor itself quits at its next line (a ping)
+            self.assertFalse(t.is_alive())
+        finally:
+            stop.set()
+            os.environ.pop("CLAUDE_PID", None)
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            if sleeper.poll() is None:
+                sleeper.kill()
+
+    def test_child_session_monitor_does_not_connect(self):
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "CHILD"
+        os.environ["CLAUDE_CODE_CHILD_SESSION"] = "1"
+        try:
+            self.assertEqual(daemon_ctl.monitor(out=io.StringIO()), 0)
+            self.assertEqual(self.app.live(), set())
+        finally:
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            os.environ.pop("CLAUDE_CODE_CHILD_SESSION", None)
+
+    def test_comment_reply_reaches_the_page(self):
+        c, events = self.sse(f"/api/p/sample/events?t={self.app.token}")
+        time.sleep(0.2)
+        st, j = self.req("POST", "/api/p/sample/comments", {"anchor": "Q-1", "text": "why?"}, self.page_headers())
+        self.assertEqual(st, 200)
+        first = self.wait_for(lambda: [e for e in events if e[1] == "comment"])
+        self.assertEqual((first[0][2]["text"], first[0][2]["replies"], first[0][2]["resolved"]), ("why?", [], False))
+        store.reply_comment(dp.pack_dir("sample"), j["id"], "Because.", resolve=True)
+        got = self.wait_for(lambda: [e for e in events if e[1] == "comment" and e[2].get("resolved")], 3.0)
+        self.assertEqual(got[0][2]["replies"][0]["text"], "Because.")
+        st, snap = self.req("GET", "/api/p/sample/snapshot", headers=self.page_headers())
+        self.assertTrue(snap["comments"][0]["resolved"])
+        c.close()
 
     def test_summary_lists_session_queues(self):
         self.answer()

@@ -226,7 +226,8 @@ class App:
         if t == "send":
             return "send", {"msg_id": row.get("msg_id"), "status": row.get("status")}
         if t == "comment":
-            return "comment", {"id": did, "anchor": row.get("anchor"), "text": row.get("text")}
+            return "comment", row.get("thread") or {"id": did, "anchor": row.get("anchor"), "text": row.get("text"),
+                                                    "replies": [], "resolved": False}
         return None
 
     # ---------- events out ----------
@@ -273,9 +274,10 @@ class App:
     # ---------- sessions and routing ----------
 
     def live(self):
+        """Sessions that can take a message now: a monitor stream whose Claude process is alive, or a mod seen lately."""
         now = self.clock()
         with self.lock:
-            s = {sid for sid, m in self.monitors.items() if m["qs"]}
+            s = {sid for sid, m in self.monitors.items() if m["qs"] and (not m.get("pid") or daemon_ctl.pid_alive(m["pid"]))}
             s |= {sid for sid, m in self.mods.items() if now - m["seen"] < LIVE_MOD_S}
         return s
 
@@ -319,7 +321,9 @@ class App:
         if m["kind"] == "send":
             return f'[decision-pack {p}] Send to Claude: "{(pl.get("text") or "")[:200]}"{tail}'
         if m["kind"] == "comment":
-            return f'[decision-pack {p}] Comment on {describe_anchor(pl.get("anchor"))}: "{(pl.get("text") or "")[:300]}"'
+            cid = pl.get("comment_id") or ""
+            return (f'[decision-pack {p}] Comment on {describe_anchor(pl.get("anchor"))}: "{(pl.get("text") or "")[:300]}"'
+                    f' — reply: decision-pack comment {p} {cid} --reply "<text>" [--resolve]')
         parts = []
         for did in pl.get("ids") or []:
             r = (store.read_response(ps.pdir, did) or {}).get("data") if ps else None
@@ -468,12 +472,8 @@ def index_html(app):
         items = list(app.packs.values())
     for ps in items:
         c = ps.counts()
-        unsynced = 0
-        synced = {d.get("id"): d.get("synced_answer_at") for d in ps.raw.get("decisions") or []}
-        for r in store.list_responses(ps.pdir):
-            at, last = r["data"].get("answered_at"), synced.get(r["id"])
-            if at and (not last or at > last) and r["id"] in synced:
-                unsynced += 1
+        by_id = {d.get("id"): d for d in ps.raw.get("decisions") or []}
+        unsynced = sum(1 for r in store.list_responses(ps.pdir) if r["id"] in by_id and dp.is_unsynced(by_id[r["id"]], r["data"]))
         try:
             mtime = (ps.pdir / "pack.json").stat().st_mtime
         except OSError:
@@ -669,7 +669,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._same_site_get():
                 return self._err(403, "forbidden")
             return self._send(200, {"token": self.app.token})
-        m = re.fullmatch(r"p/([^/]+)/(snapshot|events|responses/[^/]+|assets|send|comments)", rest)
+        m = re.fullmatch(r"p/([^/]+)/(snapshot|events|listening|responses/[^/]+|assets|send|comments)", rest)
         if not m:
             return self._err(404, "not found")
         ps = self.app.pack(m.group(1))
@@ -677,13 +677,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(404, "no such pack")
         what = m.group(2)
         if method == "GET":
-            if what not in ("snapshot", "events"):
+            if what not in ("snapshot", "events", "listening"):
                 return self._err(405, "method not allowed")
             tok = self.headers.get("X-DP-Token") or (qs.get("t") or [""])[0]
             if not self._same_site_get() or not self._token_ok(tok):
                 return self._err(403, "forbidden")
             if what == "snapshot":
                 return self._send(200, self.app.snapshot(ps))
+            if what == "listening":  # is a Claude session there to take Send to Claude now?
+                return self._send(200, {"listening": bool(self.app.route(ps.project))})
             return self._sse(ps, qs)
         if not self._write_ok():
             return self._err(403, "forbidden")
@@ -701,7 +703,7 @@ class Handler(BaseHTTPRequestHandler):
             cwd = (ps.raw.get("local") or {}).get("cwd")
             mid = self.app.queue.flush_send(ps.project, text, str(body.get("anchor") or "")[:200], cwd=cwd)
             self.app.changed.set()
-            return self._send(200, {"msg_id": mid, "delivery": "queued"})
+            return self._send(200, {"msg_id": mid, "delivery": "routed" if self.app.route(ps.project) else "queued"})
         if what == "comments" and method == "POST":
             body = self._json_body(16 * 1024)
             text, anchor = str(body.get("text") or "").strip(), str(body.get("anchor") or "")[:200]
@@ -793,7 +795,8 @@ class Handler(BaseHTTPRequestHandler):
     def _internal(self, method, what, qs):
         app = self.app
         if what == "stream" and method == "GET":
-            return self._monitor_stream((qs.get("session") or [""])[0], (qs.get("cwd") or [""])[0])
+            return self._monitor_stream((qs.get("session") or [""])[0], (qs.get("cwd") or [""])[0],
+                                        (qs.get("pid") or [""])[0])
         if method != "POST":
             return self._err(405, "method not allowed")
         body = self._json_body(64 * 1024)
@@ -839,17 +842,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         return self._err(404, "not found")
 
-    def _monitor_stream(self, sid, cwd):
+    def _monitor_stream(self, sid, cwd, pid=""):
         if not sid:
             return self._err(400, "session needed")
         app = self.app
         q = pyqueue.Queue()
+        pid = int(pid) if str(pid).isdigit() else None
         with app.lock:
             app.first_seen.setdefault(sid, app.clock())
             m = app.monitors.setdefault(sid, {"qs": set(), "cwd": None})
             m["qs"].add(q)
             if cwd:
                 m["cwd"] = norm_cwd(cwd)
+            if pid:
+                m["pid"] = pid
         app.changed.set()
         try:
             self.send_response(200)
@@ -864,6 +870,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     type_, data = q.get(timeout=1.0)
                 except pyqueue.Empty:
+                    if pid and not daemon_ctl.pid_alive(pid):
+                        break  # its Claude is gone: stop counting it live; a leased message comes back after the lease
                     if time.time() >= next_ping:
                         self.wfile.write(b": ping\n\n")
                         self.wfile.flush()

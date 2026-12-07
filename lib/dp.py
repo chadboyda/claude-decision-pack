@@ -1256,6 +1256,15 @@ def normalize_responses_list(docs):
     return out
 
 
+def is_unsynced(d, r):
+    """A stored response newer than the card's synced_answer_at. One rebuilt from decisions.jsonl by migrate
+    (source "log") was recorded already, so it never counts, whatever its time."""
+    if not r or r.get("source") == "log" or not r.get("answered_at"):
+        return False
+    last = d.get("synced_answer_at")
+    return not last or parse_iso(r["answered_at"]) > parse_iso(last)
+
+
 def sync_plan(pack, responses):
     """Responses newer than the card's synced_answer_at. A default never moves synced_answer_at (it is
     not the user's answer), so a page answer given before a default applied still counts as new and wins."""
@@ -1265,17 +1274,14 @@ def sync_plan(pack, responses):
             d = find(pack, r.get("decision_id"))
         except SystemExit:
             continue
-        last = d.get("synced_answer_at")
-        if r.get("answered_at") and (not last or parse_iso(r["answered_at"]) > parse_iso(last)):
+        if is_unsynced(d, r):
             new.append(r)
     return new
 
 
 def response_source(r):
-    """The log source for a stored response: rebuilt-from-the-log responses keep the source of their log row."""
+    """The log source for a stored response (anything unknown is a page answer)."""
     src = r.get("source") or "page"
-    if src == "log":
-        src = r.get("log_source") or "page"
     return src if src in USER_SOURCES else "page"
 
 
@@ -1885,8 +1891,10 @@ def cmd_poll(a):
                       f"({', '.join(r['unsynced'])}) — run: decision-pack sync {r['project']} --apply")
         return
     if a.json:
-        out = {"watch": [{"project": r["project"], "url": r["url"], "unsynced": len(r["unsynced"])}
-                         for r in rows if r["watch"]]}
+        # `watch` stays [] for packs on the local server: an old poll cron reads it, and an empty list makes that
+        # cron delete itself (its db_query on an artifact slug can no longer work). The packs are under `local`.
+        out = {"watch": [], "local": [{"project": r["project"], "url": r["url"], "unsynced": len(r["unsynced"])}
+                                      for r in rows if r["watch"]]}
         if bad:
             out["errors"] = bad
         print(json.dumps(out))
@@ -1973,13 +1981,27 @@ def hook_stop(hook_input):
                       "end the turn again unchanged."}
 
 
+def cron_note_once(sid):
+    """True the first time a session asks: the old-cron notice is said once per session (a resumed one included)."""
+    note = store.state_path("cron-note-sessions.json")
+    try:
+        with store.file_lock(note.with_suffix(".lock")):
+            seen = read_json(note, []) or []
+            if sid in seen:
+                return False
+            store.write_json_atomic(note, (seen + [sid])[-500:])
+    except OSError:
+        pass
+    return True
+
+
 def hook_session_start(hook_input=None):
     """SessionStart hook: plain stdout goes into the model's context. It starts the daemon (in the background),
     names each pack with open cards and its local page, the answers waiting in this cwd, and adopts the packs of
     this cwd whose owner session is gone. Past-due defaults are only named here, never applied."""
     import daemon_ctl
     hook_input = hook_input or {}
-    sid = hook_input.get("session_id") or daemon_ctl.session_id()
+    sid = None if daemon_ctl.is_child() else (hook_input.get("session_id") or daemon_ctl.session_id())
     cwd = os.path.realpath(hook_input.get("cwd") or os.getcwd())
     if not daemon_off():
         daemon_ctl.ensure_bg()
@@ -2017,14 +2039,9 @@ def hook_session_start(hook_input=None):
         out.append("decision-pack: " + "; ".join(waiting) + ".")
     if adopted:
         out.append("decision-pack: this session now owns " + ", ".join(adopted) + " (their owner session is gone).")
-    note = store.state_path("cron-note-shown")
-    if lines and not note.exists():
-        out.append("decision-pack: an old decision-pack poll cron may exist from before the local server; "
-                   "CronDelete it (the monitor delivers answers now).")
-        try:
-            note.write_text(iso(now_utc()) + "\n")
-        except OSError:
-            pass
+    if lines and sid and cron_note_once(sid):
+        out.append("decision-pack: an old decision-pack poll cron may exist in this session from before the local "
+                   "server; CronDelete it (the monitor delivers answers now).")
     if bad:
         out.append("decision-pack: skipped files that are not readable packs:\n" + "\n".join(f"- {b}" for b in bad))
     return "\n".join(out)
@@ -2084,26 +2101,53 @@ def cmd_url(a):
 def cmd_sync(a):
     """Read the page's answers from the local store: print what is new, or with --apply record it (then defaults)."""
     pack = load_pack(a.project)
+    q = marks = None
+    if a.apply:
+        try:  # before the store read: a batch that changes after this holds an answer this sync did not see
+            q = store.Queue()
+            marks = q.answer_marks(a.project)
+        except Exception as e:
+            q = None
+            print(f"warning: queue not readable ({e})", file=sys.stderr)
     new = sync_plan(pack, store_responses(a.project))
-    comments = store.list_comments(pack_dir(a.project))
+    comments = [t for t in store.list_comments(pack_dir(a.project)) if not t.get("resolved")]
     if not a.apply:
         print(json.dumps(new, indent=1, ensure_ascii=False))
         if new:
             print(f"next: decision-pack sync {a.project} --apply", file=sys.stderr)
         return
-    res = apply_new(a.project, new, use_tw=not a.no_tw)
     try:
-        q = store.Queue()
-        res["queue_cleared"] = q.mark_synced(a.project)
-        q.close()
-    except Exception as e:  # the answers are recorded; a stale queue row only wakes the session once more
-        res["queue_error"] = str(e)
+        res = apply_new(a.project, new, use_tw=not a.no_tw)
+        if q:
+            try:
+                res["queue_cleared"] = q.mark_synced(marks)
+            except Exception as e:  # the answers are recorded; a stale queue row only wakes the session once more
+                res["queue_error"] = str(e)
+    finally:
+        if q:
+            q.close()
     if comments:
         res["comments"] = comments[-10:]
+        res["comments_note"] = f"reply or resolve: decision-pack comment {a.project} <id> --reply '<text>' [--resolve]"
     assets = sorted(str(p) for p in (pack_dir(a.project) / "store" / "assets").glob("*") if p.is_file())
     if assets and any(r.get("asset_ids") for r in new):
         res["images"] = assets
     print(json.dumps(res, indent=1, ensure_ascii=False))
+
+
+def cmd_comment(a):
+    """Region comment threads: list them, or reply to / resolve one (the page shows it at once)."""
+    pdir = pack_dir(load_pack(a.project)["project"])
+    if not a.id:
+        print(json.dumps([t for t in store.list_comments(pdir) if a.all or not t.get("resolved")], indent=1, ensure_ascii=False))
+        return
+    if not (a.reply or a.resolve):
+        die("comment <project> <id> needs --reply TEXT and/or --resolve")
+    try:
+        t = store.reply_comment(pdir, a.id, (a.reply or "").strip(), resolve=a.resolve)
+    except store.StoreError as e:
+        die(str(e))
+    print(json.dumps(t, indent=1, ensure_ascii=False))
 
 
 def cmd_ensure(a):
@@ -2261,6 +2305,9 @@ def main(argv=None):
     p = sub.add_parser("sync", help="the page's new answers from the local store; --apply records them")
     p.add_argument("project"); p.add_argument("--apply", action="store_true"); p.add_argument("--no-tw", action="store_true")
     p.set_defaults(fn=cmd_sync)
+    p = sub.add_parser("comment", help="region comment threads: list, or --reply / --resolve one")
+    p.add_argument("project"); p.add_argument("id", nargs="?"); p.add_argument("--reply"); p.add_argument("--resolve", action="store_true")
+    p.add_argument("--all", action="store_true", help="list resolved threads too"); p.set_defaults(fn=cmd_comment)
     p = sub.add_parser("ensure", help="start the local daemon if it is not running")
     p.add_argument("--quiet", action="store_true"); p.set_defaults(fn=cmd_ensure)
     p = sub.add_parser("serve", help="run the daemon in the foreground"); p.set_defaults(fn=cmd_serve)

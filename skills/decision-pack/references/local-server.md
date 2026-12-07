@@ -35,9 +35,10 @@ once when the CLI posts `/internal/changed` after a write) and pushes changed ca
 | `GET /p/<project>/` | the page (pack.html with `window.DP_SERVER` and `assets/dp-local.js` injected) |
 | `GET /p/<project>/shots/<name>`, `/shots/crops/<name>` | only names the pack's own shots list; anything else is 404 |
 | `GET /_blob/<asset id>` | an uploaded image |
-| `GET /api/p/<project>/snapshot`, `/events?t=` | the page's first read, then SSE (`meta`, `decision`, `response`, `removed`, `send`, `comment`, `ping`) |
+| `GET /api/p/<project>/snapshot`, `/events?t=` | the page's first read, then SSE (`meta`, `decision`, `response`, `removed`, `send`, `comment` (a whole thread with `replies` and `resolved`), `ping`) |
+| `GET /api/p/<project>/listening` | `{listening}`: is a Claude session there to take Send to Claude now (the page hides Send when not) |
 | `PUT /api/p/<project>/responses/<id>` | an answer (`{data, if_version?}`; 409 on a stale `if_version`) |
-| `POST /api/p/<project>/assets`, `/send`, `/comments` | an image (PNG, JPEG, WebP, GIF, 10 MB), Send to Claude, a region comment |
+| `POST /api/p/<project>/assets`, `/send`, `/comments` | an image (PNG, JPEG, WebP, GIF, 10 MB), Send to Claude (`delivery`: `routed`, or `queued` when no session listens), a region comment |
 | `GET /health` | `{ok, version, pid, port, homes, packs, queue, receivers}` |
 | `/internal/*` | the CLI, the monitor and the mod (`changed`, `status`, `shutdown`, `stream`, `claim`, `ack`, `hello`) |
 
@@ -54,7 +55,10 @@ once when the CLI posts `/internal/changed` after a write) and pushes changed ca
    one message that waits 20 s for more clicks (60 s at most). Send to Claude flushes the batch at once; a region
    comment goes at once.
 2. Routing: the pack's `local.owner_session` when it is live, else the oldest live session whose cwd is the pack's
-   `local.cwd`, else it waits. A later session starting in that cwd takes the pack over (SessionStart hook).
+   `local.cwd`, else it waits. A later session starting in that cwd takes the pack over (SessionStart hook). A
+   subagent or workflow child (`CLAUDE_CODE_CHILD_SESSION`) never owns a pack, never adopts one and runs no monitor,
+   so a pack a child publishes or migrates still answers to the main session (`--session` names one explicitly).
+   A monitor sends its Claude's pid; when that process dies the session stops counting as live at once.
 3. Channel A, the plugin monitor (`decision-pack monitor`, in `monitors/monitors.json`): holds `/internal/stream`
    open, prints one line per message (which wakes the session), then acks it.
 4. Channel B, the mod (`hooks/register.ts`): every 5 s it reads `summary.json`; a message routed to its session that
@@ -62,12 +66,17 @@ once when the CLI posts `/internal/changed` after a write) and pushes changed ca
    When that turn ends the page's send state is told.
 5. Leases: 60 s, at most 5 tries; an acked message is never handed out again, and a channel that lost its ack only
    resends the ack.
-6. `decision-pack sync <project> --apply` records the answers and clears that pack's waiting batches.
+6. `decision-pack sync <project> --apply` records the answers and clears the pack's waiting batches that did not
+   change while it ran (a batch that grew during the sync stays and wakes the session once more).
+7. Region comments: the page draws a pin per open thread (click it for the thread and replies) and a "Comment" toggle
+   for click-anywhere comments. `decision-pack comment <project>` lists open threads;
+   `decision-pack comment <project> <id> --reply "<text>" [--resolve]` answers or closes one, and the page shows it.
 
 ## Troubleshooting
 - Page says "Could not load decisions. Run `decision-pack ensure`": the daemon is down. Run it, reload.
 - Page loads but answers never wake the session: `decision-pack status` (is a session listening?), then check
   `local.cwd` and `local.owner_session` in pack.json; `decision-pack publish <project>` from the right session
   re-owns it. `decision-pack sync <project>` always reads the store directly.
-- An old `decision-pack poll` cron from before the local server: CronDelete it.
+- An old `decision-pack poll` cron from before the local server: CronDelete it. Until then `poll --json` prints
+  `watch: []` (the packs are under `local`), so the old cron deletes itself on its next run.
 - Packs from before the local server: `decision-pack migrate --all` (dry run first with `--dry-run`).

@@ -32,6 +32,7 @@ window.DP_SERVER = {token:"tok", project:"sample", base:"/p/sample/", timezone:"
 (function(){
   var seed = window.DP_SEED; delete window.DP_LOCAL_PACK;
   window.DP_WRITES = []; window.DP_SENT = []; window.DP_SNAPSHOTS = 0; window.DP_ES = []; window.DP_PUT_STATUS = 0;
+  window.DP_LISTENING = true; window.DP_COMMENTS = [];
   var versions = {};
   function reply(status, obj){ return Promise.resolve(new Response(JSON.stringify(obj), {status:status, headers:{"Content-Type":"application/json"}})); }
   window.fetch = function(url, o){
@@ -49,9 +50,13 @@ window.DP_SERVER = {token:"tok", project:"sample", base:"/p/sample/", timezone:"
       versions[id] = (versions[id] || 0) + 1;
       return reply(200, {version:versions[id]});
     }
-    if (/\/send$/.test(path) && m === "POST"){ window.DP_SENT.push(JSON.parse(o.body)); return reply(200, {msg_id:"m_1", delivery:"queued"}); }
+    if (/\/listening$/.test(path)) return reply(200, {listening:window.DP_LISTENING});
+    if (/\/send$/.test(path) && m === "POST"){
+      window.DP_SENT.push(JSON.parse(o.body));
+      return reply(200, {msg_id:"m_1", delivery:window.DP_LISTENING ? "routed" : "queued"});
+    }
     if (/\/assets$/.test(path)) return reply(200, {id:"0123456789abcdef"});
-    if (/\/comments$/.test(path)) return reply(200, {id:"c_1"});
+    if (/\/comments$/.test(path)){ window.DP_COMMENTS.push(JSON.parse(o.body)); return reply(200, {id:"c_1"}); }
     return reply(404, {error:"not found"});
   };
   function FakeES(url){ this.url = url; this.l = {}; window.DP_ES.push(this); var me = this; setTimeout(function(){ if (me.onopen) me.onopen(); }, 0); }
@@ -233,7 +238,7 @@ class TestPage(unittest.TestCase):
             ctx.close()
 
     def test_send_button_posts_to_the_daemon(self):
-        """An answer shows the Send button at once (the local runtime can always send); Send posts it and stamps sent_at."""
+        """With a session listening, an answer shows the Send button; Send posts it and stamps sent_at."""
         ctx, pg = self.page(self.live, 390)
         try:
             self.assertFalse(pg.locator("#sendbtn").is_visible())
@@ -250,6 +255,55 @@ class TestPage(unittest.TestCase):
             self.assertRegex(pg.evaluate("window.DP_WRITES[window.DP_WRITES.length - 1][1].answered_at_local"),
                              r"^\w{3} \w{3} \d+ \d+:\d\d [AP]M (EST|EDT)$")
             self.assertEqual(pg.evaluate("window.DP_WRITES[0][1].answered_by"), "local")
+        finally:
+            ctx.close()
+
+    def test_no_session_listening_says_saved_not_sent(self):
+        """The last session went away: Send keeps the message queued, says Claude picks it up later (never "Claude is
+        on it"), and the Send button goes away until a session listens again."""
+        ctx, pg = self.page(self.live, 390)
+        try:
+            pg.locator("#d-Q-1 button.opt").nth(1).click()
+            pg.wait_for_selector("#sendbtn:not([hidden])", timeout=3000)
+            pg.evaluate("window.DP_LISTENING = false")
+            pg.locator("#sendbtn").click()
+            pg.wait_for_function("document.getElementById('sendtext').textContent.indexOf('next time it checks') >= 0",
+                                 timeout=3000)
+            self.assertNotIn("Claude is on it", pg.inner_text("#sendbar"))
+            pg.wait_for_selector("#sendbtn", state="hidden", timeout=3000)
+            self.assertEqual(len(pg.evaluate("window.DP_SENT")), 1)  # it is queued for the next session
+        finally:
+            ctx.close()
+
+    def test_comment_threads_show_as_pins(self):
+        """A comment thread (its own, or one pushed over SSE with Claude's reply) shows as a pin; resolved ones go."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.wait_for_function("window.DP_ES.length > 0", timeout=3000)
+            pg.evaluate("""window.DP_ES[window.DP_ES.length - 1].emit('comment', {id:'c_9', anchor:'Q-1', text:'ZZTHREADTEXT',
+                at:1796000000, replies:[{id:'r_1', text:'ZZREPLY', by:'claude', at:1796000100}], resolved:false}, 5)""")
+            pin = pg.wait_for_selector('[data-dp-pin="c_9"]', timeout=3000)
+            self.assertEqual(pin.inner_text(), "2")
+            pin.click()
+            body = pg.inner_text("body")
+            self.assertIn("ZZTHREADTEXT", body)
+            self.assertIn("ZZREPLY", body)
+            pg.evaluate("""window.DP_ES[window.DP_ES.length - 1].emit('comment', {id:'c_9', anchor:'Q-1', text:'ZZTHREADTEXT',
+                replies:[], resolved:true}, 6)""")
+            pg.wait_for_selector('[data-dp-pin="c_9"]', state="detached", timeout=3000)
+        finally:
+            ctx.close()
+
+    def test_comment_mode_toggle_opens_composer_on_click(self):
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("window.prompt = function(){ return 'ZZCLICKCOMMENT'; }")
+            pg.locator('button[data-dp-host]', has_text="Comment").click()
+            self.assertEqual(pg.locator('button[data-dp-host][aria-pressed="true"]').count(), 1)
+            pg.locator("#d-Q-2").click(position={"x": 20, "y": 20})
+            pg.wait_for_function("window.DP_COMMENTS.length === 1", timeout=3000)
+            self.assertEqual(pg.evaluate("window.DP_COMMENTS[0]"), {"anchor": "Q-2", "text": "ZZCLICKCOMMENT"})
+            self.assertEqual(pg.locator('button[data-dp-host][aria-pressed="true"]').count(), 0)  # one comment per click
         finally:
             ctx.close()
 

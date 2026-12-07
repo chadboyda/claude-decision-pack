@@ -341,17 +341,21 @@ def asset_path(aid):
     return p if p and os.path.isfile(p) else None
 
 
-def add_comment(pdir, anchor, text, now=None):
-    row = {"id": "c_" + secrets.token_hex(5), "anchor": anchor, "text": text, "at": now or time.time()}
+def _append_comment_rows(pdir, rows):
     p = store_dir(pdir) / "comments.jsonl"
     p.parent.mkdir(parents=True, exist_ok=True)
     with pack_lock(pdir):
         with open(p, "a") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+
+
+def add_comment(pdir, anchor, text, now=None):
+    row = {"id": "c_" + secrets.token_hex(5), "anchor": anchor, "text": text, "at": now or time.time()}
+    _append_comment_rows(pdir, [row])
     return row
 
 
-def list_comments(pdir):
+def _comment_rows(pdir):
     out = []
     try:
         for line in (store_dir(pdir) / "comments.jsonl").read_text().splitlines():
@@ -360,6 +364,42 @@ def list_comments(pdir):
     except FileNotFoundError:
         pass
     return out
+
+
+def list_comments(pdir):
+    """Comment threads, oldest first: each top-level comment with its `replies` and `resolved` folded in."""
+    threads, by_id = [], {}
+    for row in _comment_rows(pdir):
+        if row.get("reply_to"):
+            t = by_id.get(row["reply_to"])
+            if t:
+                t["replies"].append({k: row.get(k) for k in ("id", "text", "by", "at")})
+        elif row.get("resolve"):
+            if row["resolve"] in by_id:
+                by_id[row["resolve"]]["resolved"] = True
+        elif row.get("id"):
+            t = dict(row, replies=[], resolved=False)
+            by_id[t["id"]] = t
+            threads.append(t)
+    return threads
+
+
+def get_comment(pdir, cid):
+    return next((t for t in list_comments(pdir) if t["id"] == cid), None)
+
+
+def reply_comment(pdir, cid, text, by="claude", resolve=False, now=None):
+    """Claude's reply to a thread (and optionally resolve it). Returns the folded thread; StoreError when unknown."""
+    if not get_comment(pdir, cid):
+        raise StoreError(404, "not_found", f"no comment {cid}")
+    at = now or time.time()
+    rows = [{"id": "r_" + secrets.token_hex(5), "reply_to": cid, "text": text, "by": by, "at": at}] if text else []
+    if resolve:
+        rows.append({"resolve": cid, "at": at})
+    _append_comment_rows(pdir, rows)
+    t = get_comment(pdir, cid)
+    append_event(pdir, "comment", cid, {"thread": t})
+    return t
 
 
 # ---------- token ----------
@@ -544,12 +584,22 @@ class Queue:
         with self.tx() as c:
             c.execute("UPDATE messages SET status=? WHERE id=?", (status, mid))
 
-    def mark_synced(self, project):
-        """Claude ran sync: pending answer batches for the project have nothing left to say."""
+    def answer_marks(self, project):
+        """The project's pending answer batches as they stand now: take this before sync reads the store."""
+        with self._lock:
+            return [(r["id"], r["payload"], r["not_before"]) for r in self.db.execute(
+                "SELECT id, payload, not_before FROM messages WHERE project=? AND handed_at IS NULL AND error IS NULL"
+                " AND kind IN ('answers','migrated')", (project,)).fetchall()]
+
+    def mark_synced(self, marks):
+        """Claude ran sync: close the batches in `marks` (from answer_marks) that have not changed since. A batch
+        extended or made after the marks were taken holds an answer that sync did not read, so it stays pending."""
         now = self.clock()
+        n = 0
         with self.tx() as c:
-            n = c.execute("UPDATE messages SET handed_at=?, acked_at=?, status='synced' WHERE project=? AND handed_at IS NULL"
-                          " AND error IS NULL AND kind IN ('answers','migrated')", (now, now, project)).rowcount
+            for mid, payload, nb in marks:
+                n += c.execute("UPDATE messages SET handed_at=?, acked_at=?, status='synced' WHERE id=? AND payload=?"
+                               " AND not_before=? AND handed_at IS NULL AND error IS NULL", (now, now, mid, payload, nb)).rowcount
         return n
 
     def counts(self):

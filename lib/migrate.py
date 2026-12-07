@@ -6,8 +6,9 @@ Per pack (SPEC.md "Migration"):
      (a) outbox/read/responses/*.json (ArtifactData dumps), (b) outbox/responses-*.json (ingest),
      (c) the newest decisions.jsonl row (source "log"; a default is not an answer and is skipped);
   3. leave every decision alone: only the `local` block is added and artifact_url becomes legacy_artifact_url;
-  4. queue one `migrated` message for answers newer than the card's synced_answer_at on a card still open, so the
-     answers that stopped at the account switch reach a session;
+  4. queue one `migrated` message for the answers sync would see as new (dp.is_unsynced, on any card; a row rebuilt
+     from the log was recorded already and never counts), so the answers that stopped at the account switch reach a
+     session;
   5. report missing shots; 6. flag upload ids that pointed at artifact blobs (asset_ids_unavailable);
   7. a pack only in another home is copied into the configured home when the name is free (the original stays);
   8. the registry entry gets local_url; 9. counts after must equal counts before, or the pack is rolled back;
@@ -24,8 +25,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import dp  # noqa: E402
 import store  # noqa: E402
-
-OPEN = ("open", "needs_material")
 
 
 def counts(pack):
@@ -157,13 +156,8 @@ def migrate_pack(pdir, dry_run=False, cwd=None, queue=None):
                 if did in ids:
                     cur = store.read_response(pdir, did)
                     resp[did] = (cur or {}).get("data") or best(cs)
-        for did, r in sorted(resp.items()):
-            d = by_id.get(did)
-            if not d or d.get("status") not in OPEN or not r.get("answered_at"):
-                continue
-            last = d.get("synced_answer_at")
-            if not last or dp.parse_iso(r["answered_at"]) > dp.parse_iso(last):
-                rep["queued"].append(did)
+        # every card, decided ones too, by the same test sync uses: a later page answer changes a decided card
+        rep["queued"] = [did for did, r in sorted(resp.items()) if did in by_id and dp.is_unsynced(by_id[did], r)]
         if rep["queued"] and not dry_run and queue is not None:
             if not any(m["kind"] == "migrated" for m in queue.all(project)):
                 queue.add(project, "migrated", {"ids": rep["queued"]}, cwd=pack["local"]["cwd"])

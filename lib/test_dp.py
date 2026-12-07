@@ -16,6 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import daemon_ctl  # noqa: E402
 import dp  # noqa: E402
 import schema  # noqa: E402
 import store  # noqa: E402
@@ -25,7 +26,7 @@ FIX = HERE / "fixtures"
 TW_DETAIL = Path(os.environ["DP_TW_PARSER_DIR"]) if os.environ.get("DP_TW_PARSER_DIR") else None
 ENV_KEYS = ("DECISION_PACK_HOME", "XDG_CONFIG_HOME", "DP_TIMEZONE", "DP_LEDGER", "DP_MEMORY_DIR",
             "DP_TRANSCRIPTS_DIR", "DP_NOW", "DP_TW_BIN", "DP_STOP_HOOK", "CLAUDE_CONFIG_DIR", "DP_STATE_DIR",
-            "DP_NO_DAEMON", "CLAUDE_CODE_SESSION_ID")
+            "DP_NO_DAEMON", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "DP_SESSION_ID", "CLAUDE_PID")
 
 
 def isolate(tmp):
@@ -44,7 +45,8 @@ def isolate(tmp):
     os.environ.pop("CLAUDE_CONFIG_DIR", None)
     os.environ["DP_STATE_DIR"] = str(Path(tmp) / "state")  # never the real daemon's queue or daemon.json
     os.environ["DP_NO_DAEMON"] = "1"  # unit tests start no background daemon
-    os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+    for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "DP_SESSION_ID", "CLAUDE_PID"):
+        os.environ.pop(k, None)  # the tests may run inside a Claude session, a child one included
     return old
 
 
@@ -754,10 +756,11 @@ class TestLocal(Base):
 
     def test_poll_json_reads_local_store(self):
         self.publish()
-        self.assertEqual(json.loads(self.run_dp("poll", "--json"))["watch"],
-                         [{"project": "sample", "url": "http://127.0.0.1:47851/p/sample/", "unsynced": 0}])
+        out = json.loads(self.run_dp("poll", "--json"))
+        self.assertEqual(out["watch"], [])  # an old artifact poll cron reads `watch`: empty makes it delete itself
+        self.assertEqual(out["local"], [{"project": "sample", "url": "http://127.0.0.1:47851/p/sample/", "unsynced": 0}])
         self.answer("Q-1")
-        self.assertEqual(json.loads(self.run_dp("poll", "--json"))["watch"][0]["unsynced"], 1)
+        self.assertEqual(json.loads(self.run_dp("poll", "--json"))["local"][0]["unsynced"], 1)
         self.assertIn("sample: 1 new answer (Q-1)", self.run_dp("poll", "--local"))
         self.assertEqual(json.loads(self.run_dp("poll", "--new", "sample")),
                          [{"decision_id": "Q-1", "answered_at": "2026-12-07T20:00:00.000Z"}])
@@ -797,11 +800,12 @@ class TestLocal(Base):
         self.assertEqual(dp.read_log()[-1]["words"], "later is fine")
         self.assertEqual(json.loads(self.run_dp("sync", "sample")), [])  # a second sync finds nothing new
 
-    def test_log_rebuilt_response_keeps_its_source(self):
+    def test_log_rebuilt_response_is_not_recorded_again(self):
         self.publish()
         self.answer("Q-1", source="log", log_source="chat")
-        self.run_dp("sync", "sample", "--apply", "--no-tw")
-        self.assertEqual(dp.read_log()[-1]["source"], "chat")
+        res = json.loads(self.run_dp("sync", "sample", "--apply", "--no-tw"))
+        self.assertEqual(res["recorded"], [])
+        self.assertEqual([r for r in dp.read_log() if r["id"] == "Q-1" and r.get("source") != "default"], [])
 
     def test_record_sets_page_mirror_on_local_packs(self):
         r = dp.record("sample", "Q-1", "A", answered_at="2026-12-07T20:00:00Z", use_tw=False)
@@ -873,8 +877,74 @@ class TestLocal(Base):
         self.assertIn("1 answer waiting in sample", out)
         self.assertIn("this session now owns sample", out)
         self.assertEqual(dp.load_pack("sample")["local"]["owner_session"], "sess-2")
-        self.assertIn("CronDelete", out)  # once
+        self.assertIn("CronDelete", out)  # once per session
         self.assertNotIn("CronDelete", dp.hook_session_start({"session_id": "sess-2", "cwd": self.tmp}))
+        self.assertIn("CronDelete", dp.hook_session_start({"session_id": "sess-3", "cwd": self.tmp}))  # a new session hears it
+
+    def test_child_session_never_owns_or_adopts(self):
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "child-1"
+        os.environ["CLAUDE_CODE_CHILD_SESSION"] = "1"
+        self.assertIsNone(daemon_ctl.session_id())
+        self.run_dp("publish", "sample", "--force", "--cwd", self.tmp)
+        self.assertIsNone(dp.load_pack("sample")["local"]["owner_session"])
+        out = dp.hook_session_start({"session_id": "child-1", "cwd": self.tmp})
+        self.assertNotIn("now owns", out)
+        self.assertIsNone(dp.load_pack("sample")["local"]["owner_session"])
+        self.publish()  # the main session (explicit --session) publishes; a child re-publish keeps that owner
+        self.run_dp("publish", "sample", "--force", "--cwd", self.tmp)
+        self.assertEqual(dp.load_pack("sample")["local"]["owner_session"], "sess-1")
+        os.environ["DP_SESSION_ID"] = "named"
+        self.assertEqual(daemon_ctl.session_id(), "named")
+
+    def test_log_rebuilt_response_is_never_new(self):
+        self.publish()
+        pk = dp.load_pack("sample")
+        pk["decisions"][0]["synced_answer_at"] = "2026-12-07T18:00:00Z"
+        dp.save_pack(pk)
+        self.answer("Q-1", at="2026-12-07T20:06:17Z", source="log", log_source="chat")
+        self.assertEqual(json.loads(self.run_dp("poll", "--new", "sample")), [])
+        self.assertEqual(self.run_dp("poll", "--local"), "")
+        self.answer("Q-1", at="2026-12-07T20:30:00Z")  # a real page answer after it still counts
+        self.assertEqual([r["decision_id"] for r in json.loads(self.run_dp("poll", "--new", "sample"))], ["Q-1"])
+
+    def test_sync_keeps_a_batch_that_grew_during_the_sync(self):
+        self.publish()
+        q = store.Queue()
+        self.answer("Q-1")
+        q.add_answer("sample", "Q-1")
+        real = dp.apply_new
+
+        def slow_apply(project, new, use_tw=True):  # an answer lands while sync records the others
+            self.answer("Q-2", key="A", at="2026-12-07T20:01:00.000Z")
+            q.add_answer("sample", "Q-2")
+            return real(project, new, use_tw=use_tw)
+        dp.apply_new = slow_apply
+        try:
+            res = json.loads(self.run_dp("sync", "sample", "--apply", "--no-tw"))
+        finally:
+            dp.apply_new = real
+        self.assertEqual([r["id"] for r in res["recorded"]], ["Q-1"])
+        self.assertEqual(res["queue_cleared"], 0)  # the batch now holds Q-2: it stays to wake the session
+        self.assertEqual([m["payload"]["ids"] for m in q.pending()], [["Q-1", "Q-2"]])
+        res = json.loads(self.run_dp("sync", "sample", "--apply", "--no-tw"))
+        self.assertEqual(([r["id"] for r in res["recorded"]], res["queue_cleared"]), (["Q-2"], 1))
+        self.assertEqual(q.pending(), [])
+        q.close()
+
+    def test_comment_reply_and_resolve(self):
+        self.publish()
+        pdir = dp.pack_dir("sample")
+        c = store.add_comment(pdir, "Q-1", "why this one?")
+        self.assertEqual([t["id"] for t in json.loads(self.run_dp("comment", "sample"))], [c["id"]])
+        t = json.loads(self.run_dp("comment", "sample", c["id"], "--reply", "Because it is cheaper."))
+        self.assertEqual([(r["by"], r["text"]) for r in t["replies"]], [("claude", "Because it is cheaper.")])
+        ev = [e for e in store.read_events(pdir) if e["type"] == "comment"][-1]
+        self.assertEqual(ev["thread"]["replies"][0]["text"], "Because it is cheaper.")  # the page updates at once
+        self.run_dp("comment", "sample", c["id"], "--resolve")
+        self.assertEqual(json.loads(self.run_dp("comment", "sample")), [])
+        self.assertTrue(json.loads(self.run_dp("comment", "sample", "--all"))[0]["resolved"])
+        with self.assertRaises(SystemExit):
+            self.run_dp("comment", "sample", "c_nope", "--reply", "x")
 
     def test_writes_follow_a_pack_in_another_home(self):
         second = Path(os.environ["HOME"]) / ".decision-pack"
@@ -895,7 +965,7 @@ class TestLocal(Base):
         (Path(self.tmp) / "broken").mkdir()
         (Path(self.tmp) / "broken" / "pack.json").write_text("{bad")
         out = json.loads(self.run_dp("poll", "--json"))
-        self.assertEqual([r["project"] for r in out["watch"]], ["sample"])
+        self.assertEqual([r["project"] for r in out["local"]], ["sample"])
         self.assertIn("broken", out["errors"][0])
         self.assertIn("skipped files that are not readable packs", dp.hook_session_start({"session_id": "s", "cwd": self.tmp}))
 

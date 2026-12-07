@@ -128,6 +128,28 @@ class TestMigrate(unittest.TestCase):
         self.assertEqual(dp.find(dp.load_pack("answered"), "Q-1")["status"], "decided")
         self.assertEqual(res["queue_cleared"], 1)
 
+    def test_logged_answer_after_last_sync_is_not_a_new_answer(self):
+        """A decided card whose newest log row (a chat answer) is later than synced_answer_at: the log row was
+        recorded already, so migrate queues nothing, poll and the hook see nothing new, and sync logs nothing again."""
+        with open(dp.log_path(), "a") as fh:
+            fh.write(json.dumps({"id": "Q-3", "project": "closed", "question": "x", "choice_key": "B",
+                                 "kind": "something_else", "source": "chat", "words": "changed my mind",
+                                 "answered_at": "2026-12-07T20:06:17Z"}) + "\n")
+        rows_before = len(dp.read_log())
+        self.assertEqual(self.by_project(migrate.migrate(dry_run=True))["closed"]["queued"], [])
+        rep = self.by_project(migrate.migrate(["closed"]))["closed"]
+        self.assertEqual(rep["queued"], [])
+        self.assertEqual(store.read_response(Path(self.tmp) / "closed", "Q-3")["data"]["source"], "log")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            dp.main(["poll", "--local"])
+        self.assertEqual(out.getvalue(), "")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            dp.main(["sync", "closed", "--apply", "--no-tw"])
+        self.assertEqual(json.loads(out.getvalue())["recorded"], [])
+        self.assertEqual(len(dp.read_log()), rows_before)
+
     def test_dry_run_writes_nothing(self):
         snap = {p: (Path(self.tmp) / p / "pack.json").read_text() for p in ("answered", "closed")}
         reps = self.by_project(migrate.migrate(dry_run=True))

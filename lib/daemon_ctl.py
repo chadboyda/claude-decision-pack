@@ -186,8 +186,14 @@ def notify_changed(project):
 
 
 def session_id():
-    """The session this process belongs to, the way Todo Watch's `tw monitor` finds it."""
-    return os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("DP_SESSION_ID") or None
+    """The session this process belongs to, the way Todo Watch's `tw monitor` finds it. A subagent or workflow child
+    (CLAUDE_CODE_CHILD_SESSION) is not a session the user talks to: it never owns a pack and its monitor stays off,
+    so answers go to the main session in the pack's cwd. DP_SESSION_ID names a session explicitly."""
+    return os.environ.get("DP_SESSION_ID") or (None if is_child() else os.environ.get("CLAUDE_CODE_SESSION_ID") or None)
+
+
+def is_child():
+    return bool(os.environ.get("CLAUDE_CODE_CHILD_SESSION")) and not os.environ.get("DP_SESSION_ID")
 
 
 def monitor(out=None, stop=None):
@@ -200,7 +206,8 @@ def monitor(out=None, stop=None):
     owner = os.environ.get("CLAUDE_PID")
     cwd = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     if not sid:
-        print("decision-pack monitor: no CLAUDE_CODE_SESSION_ID; nothing to watch", file=sys.stderr)
+        print("decision-pack monitor: no main-session CLAUDE_CODE_SESSION_ID (a child session, or none); nothing to watch",
+              file=sys.stderr)
         return 0
     printed = set()
     backoff = [1, 2, 5, 10]
@@ -215,14 +222,14 @@ def monitor(out=None, stop=None):
             fails += 1
             continue
         try:
-            q = urlencode({"session": sid, "cwd": cwd})
+            q = urlencode({"session": sid, "cwd": cwd, **({"pid": owner} if owner else {})})
             req = urllib.request.Request(f"{url_of(d)}/internal/stream?{q}")
             req.add_header("Authorization", "Bearer " + (d.get("token") or ""))
             with urllib.request.urlopen(req, timeout=60) as r:
                 fails = 0
                 event = None
-                for raw in r:
-                    if stop and stop.is_set():
+                for raw in r:  # a ping comes every 15 s, so a dead owner is noticed within that
+                    if (stop and stop.is_set()) or (owner and not pid_alive(owner)):
                         return 0
                     line = raw.decode("utf-8", "replace").rstrip("\n")
                     if line.startswith("event:"):

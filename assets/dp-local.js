@@ -7,6 +7,10 @@
  *   use("user")     id() -> "local", isOwner() -> true (the local user always owns the page)
  *   use("assets")   upload(file) -> {id}
  *   use("comments") canSendToClaude, sendToClaude, anchorFor, openComposer, customAnchors
+ * In place of the Artifact host's chrome, this file also draws what the host drew around the page: a pin per open
+ * comment thread at the spot pack.html's placeThreads() reports (click it for the thread and Claude's replies), and a
+ * small "Comment" toggle for click-anywhere comment mode (Esc leaves it). Both live in one overlay layer outside the
+ * cards, so the card styles are untouched.
  * Reads: GET snapshot, then SSE deltas. A dropped stream reconnects with backoff (up to 10 s) and takes a fresh
  * snapshot, so nothing is missed.
  */
@@ -61,9 +65,10 @@
       });
     });
   }
+  function openThreads(){ return state.comments.filter(function(c){ return !c.resolved; }); }
   function emitThreads(){
     if (!threadHandlers || !threadHandlers.threads) return;
-    try { threadHandlers.threads(state.comments.map(function(c){ return {id:c.id, anchor:c.anchor, text:c.text}; })); } catch(e){}
+    try { threadHandlers.threads(openThreads().map(function(c){ return {id:c.id, anchor:c.anchor, text:c.text}; })); } catch(e){}
   }
   function failAll(e){
     ["meta", "decisions", "responses"].forEach(function(w){ subs[w].forEach(function(s){ if (s.err) try { s.err(e); } catch(x){} }); });
@@ -109,7 +114,9 @@
     else if (type === "removed"){ delete state.decisions[data.id]; emit("decisions"); }
     else if (type === "response"){ state.responses[data.id] = {version:data.version, data:data.data}; emit("responses"); }
     else if (type === "comment"){
-      if (!state.comments.some(function(c){ return c.id === data.id; })) state.comments.push(data);
+      var at = -1;
+      state.comments.forEach(function(c, i){ if (c.id === data.id) at = i; });
+      if (at < 0) state.comments.push(data); else state.comments[at] = data;
       emitThreads();
     }
     else if (type === "send"){
@@ -198,18 +205,120 @@
     if (!text || !text.trim()) return Promise.resolve(null);
     return req("POST", API + "/comments", JSON.stringify({anchor:anchor, text:text.trim()}), "application/json");
   }
+  /* ---------- the host's chrome: thread pins and the comment-mode toggle ---------- */
+  var layer = null, pop = null, openPin = null, modeOn = false, modeBtn = null;
+  var Z = "2147483000";
+  function ui(tag, css, text){ var e = document.createElement(tag); if (css) e.style.cssText = css; if (text != null) e.textContent = text; return e; }
+  function ensureLayer(){
+    if (layer) return layer;
+    layer = ui("div", "position:absolute;left:0;top:0;width:0;height:0;z-index:" + Z);
+    layer.setAttribute("data-dp-host", "");
+    document.body.appendChild(layer);
+    modeBtn = ui("button", "position:fixed;right:16px;bottom:16px;z-index:" + Z + ";font:600 13px/1 system-ui,sans-serif;" +
+      "padding:9px 12px;border-radius:999px;border:1px solid rgba(0,0,0,.2);background:#fff;color:#111;cursor:pointer;" +
+      "box-shadow:0 2px 8px rgba(0,0,0,.15)", "Comment");
+    modeBtn.type = "button";
+    modeBtn.setAttribute("data-dp-host", "");
+    modeBtn.setAttribute("aria-pressed", "false");
+    modeBtn.title = "Click anywhere on a card to comment for Claude (Esc to stop)";
+    modeBtn.addEventListener("click", function(e){ e.stopPropagation(); setMode(!modeOn); });
+    document.body.appendChild(modeBtn);
+    document.addEventListener("keydown", function(e){
+      if (e.key !== "Escape") return;
+      if (pop){ closePop(); } else if (modeOn){ setMode(false); }
+    });
+    document.addEventListener("click", function(e){ if (pop && !pop.contains(e.target) && !(e.target.closest && e.target.closest("[data-dp-pin]"))) closePop(); });
+    return layer;
+  }
+  function setMode(on){
+    modeOn = !!on;
+    if (modeBtn){
+      modeBtn.setAttribute("aria-pressed", String(modeOn));
+      modeBtn.textContent = modeOn ? "Commenting · Esc" : "Comment";
+      modeBtn.style.background = modeOn ? "#111" : "#fff";
+      modeBtn.style.color = modeOn ? "#fff" : "#111";
+    }
+    document.documentElement.style.cursor = modeOn ? "crosshair" : "";
+    if (threadHandlers && threadHandlers.mode) try { threadHandlers.mode(modeOn); } catch(e){}
+  }
+  function closePop(){ if (pop){ pop.remove(); pop = null; openPin = null; } }
+  function fmt(t){ try { return new Date((t || 0) * 1000).toLocaleString([], {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"}); } catch(e){ return ""; } }
+  function showThread(c, x, y){
+    closePop();
+    openPin = c.id;
+    pop = ui("div", "position:absolute;left:" + Math.max(8, x - 300) + "px;top:" + (y + 18) + "px;width:300px;max-width:80vw;" +
+      "background:#fff;color:#111;border:1px solid rgba(0,0,0,.18);border-radius:10px;padding:12px;z-index:" + Z + ";" +
+      "font:14px/1.4 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.18)");
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("data-dp-host", "");
+    pop.appendChild(ui("div", "font-size:12px;color:#555;margin-bottom:6px", "You · " + fmt(c.at)));
+    pop.appendChild(ui("div", "white-space:pre-wrap", c.text || ""));
+    (c.replies || []).forEach(function(r){
+      pop.appendChild(ui("div", "font-size:12px;color:#555;margin:10px 0 4px", (r.by === "claude" ? "Claude" : "You") + " · " + fmt(r.at)));
+      pop.appendChild(ui("div", "white-space:pre-wrap", r.text || ""));
+    });
+    if (!(c.replies || []).length) pop.appendChild(ui("div", "font-size:12px;color:#555;margin-top:10px", "Sent to Claude. A reply shows here."));
+    layer.appendChild(pop);
+  }
+  function liftToggle(){
+    /* Sit above the page's send bar when it shows, so the toggle never covers Send. */
+    var bar = document.getElementById("sendbar");
+    var off = bar && !bar.hidden ? bar.getBoundingClientRect().height : 0;
+    if (modeBtn) modeBtn.style.bottom = (16 + off) + "px";
+  }
+  function placed(map){
+    ensureLayer();
+    liftToggle();
+    [].slice.call(layer.querySelectorAll("[data-dp-pin]")).forEach(function(p){ p.remove(); });
+    openThreads().forEach(function(c){
+      var at = map && map[c.id];
+      if (!at) return;
+      var n = 1 + (c.replies || []).length;
+      var pin = ui("button", "position:absolute;left:" + (at.x - 11) + "px;top:" + (at.y - 11) + "px;min-width:22px;height:22px;" +
+        "padding:0 6px;border-radius:11px 11px 11px 2px;border:2px solid #fff;background:#111;color:#fff;cursor:pointer;" +
+        "font:700 11px/18px system-ui,sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.3)", String(n));
+      pin.type = "button";
+      pin.setAttribute("data-dp-pin", c.id);
+      pin.setAttribute("aria-label", "Comment thread: " + (c.text || "").slice(0, 80));
+      pin.addEventListener("click", function(e){
+        e.stopPropagation();
+        if (openPin === c.id){ closePop(); return; }
+        showThread(c, at.x, at.y);
+        if (threadHandlers && threadHandlers.reveal) try { threadHandlers.reveal(c.id); } catch(x){}
+      });
+      layer.appendChild(pin);
+    });
+    if (openPin){
+      var c = openThreads().filter(function(x){ return x.id === openPin; })[0];
+      if (c && map[c.id]) showThread(c, map[c.id].x, map[c.id].y); else closePop();
+    }
+  }
+
   var comments = {
-    canSendToClaude:function(){ return Promise.resolve("available"); },
+    canSendToClaude:function(){
+      /* "available" only while a Claude session would take it now; otherwise the page says it waits for the next check. */
+      return req("GET", API + "/listening").then(function(j){ return j && j.listening ? "available" : "unknown"; },
+                                                 function(){ return "unknown"; });
+    },
     sendToClaude:function(o){
-      return req("POST", API + "/send", JSON.stringify({text:(o && o.text) || "", anchor:(o && o.anchor) || ""}), "application/json");
+      return req("POST", API + "/send", JSON.stringify({text:(o && o.text) || "", anchor:(o && o.anchor) || ""}), "application/json")
+        .then(function(j){
+          /* Kept in the queue but no session to take it now: the page's own "picks these up next time" path. */
+          if (j && j.delivery === "queued") throw Object.assign(new Error("no Claude session listening"), {code:"claude_unavailable"});
+          return j;
+        });
     },
     anchorFor:function(el){ return Promise.resolve(anchorOf(el)); },
     openComposer:function(o){ var el = o && o.element; return compose(anchorOf(el), el, null); },
     customAnchors:function(handlers){
       threadHandlers = handlers || null;
       start();
+      if (document.body) ensureLayer();
       if (state.loaded) setTimeout(emitThreads, 0);
-      return Promise.resolve({compose:compose, placed:function(){}});
+      return Promise.resolve({compose:function(anchor, el, opts){
+        if (modeOn) setMode(false);  /* one comment per click, the way the host's mode ends after a pin */
+        return compose(anchor, el, opts);
+      }, placed:placed});
     }
   };
 

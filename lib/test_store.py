@@ -227,8 +227,19 @@ class TestQueue(StoreCase):
     def test_mark_synced(self):
         self.q.add_answer("p", "Q-1")
         self.q.add("p", "send", {"text": "x"})
-        self.assertEqual(self.q.mark_synced("p"), 1)
+        self.assertEqual(self.q.mark_synced(self.q.answer_marks("p")), 1)
         self.assertEqual([m["kind"] for m in self.q.pending()], ["send"])
+
+    def test_mark_synced_keeps_what_changed_after_the_marks(self):
+        self.q.add_answer("p", "Q-1")
+        marks = self.q.answer_marks("p")
+        self.now += 1
+        self.q.add_answer("p", "Q-1")  # the same card answered again: same ids, later not_before
+        self.assertEqual(self.q.mark_synced(marks), 0)
+        self.q.add_answer("q", "Q-9")
+        marks = self.q.answer_marks("p")
+        self.assertEqual(self.q.mark_synced(marks), 1)
+        self.assertEqual([m["project"] for m in self.q.pending()], ["q"])  # another pack's batch is untouched
 
 
 if __name__ == "__main__":
