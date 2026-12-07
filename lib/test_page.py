@@ -297,6 +297,29 @@ class TestPage(unittest.TestCase):
         finally:
             ctx.close()
 
+    def test_note_image_can_be_removed(self):
+        """A pasted or attached image has a remove button (keyboard, labelled, 40px); removing it re-saves without it."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.locator("#d-Q-3 .notebtn").click()
+            pg.locator("#notebox-Q-3 input[type=file]").set_input_files(str(FIX / "strip.png"))
+            pg.wait_for_function("window.DP_WRITES.some(function(w){ return w[0] === 'responses/Q-3' && "
+                                 "(w[1].asset_ids || []).length === 1; })", timeout=3000)
+            btn = pg.locator("#notebox-Q-3 .upchip button")
+            self.assertEqual(btn.count(), 1)
+            self.assertEqual(btn.get_attribute("aria-label"), "Remove image 1")
+            box = btn.bounding_box()
+            self.assertGreaterEqual(min(box["width"], box["height"]), 40)
+            btn.focus()
+            pg.keyboard.press("Enter")
+            pg.wait_for_function("!document.querySelector('#notebox-Q-3 .upchip')", timeout=3000)
+            w = [x for x in pg.evaluate("window.DP_WRITES") if x[0] == "responses/Q-3"][-1][1]
+            self.assertEqual(w["asset_ids"], [])
+            self.assertEqual(pg.evaluate("document.activeElement.id"), "note-Q-3")
+            self.assertEqual(pg._errors, [])
+        finally:
+            ctx.close()
+
     def test_answer_says_saved_when_no_session_listens(self):
         """No session listening: the answer is saved and queued, so the chip says "Saved", never "Sent to Claude"."""
         quiet = Path(self.tmp) / "quiet.html"
