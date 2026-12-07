@@ -1,5 +1,6 @@
-"""Page tests for assets/pack.html (SPEC.md section 11, tests 10-13). Headless Chromium, local files,
-no claude.ai runtime: a fake `window.claude` stands in for db/user/comments where a test needs writes.
+"""Page tests for assets/pack.html (SPEC.md section 11, tests 10-13). Headless Chromium, local files. Live pages
+run the real local runtime (assets/dp-local.js) over a fake daemon (fetch and EventSource), so its window.claude
+shapes are what pack.html is tested against.
 
 python3 -m pytest -q lib/test_page.py lib/test_dp.py   (from the plugin root)
 """
@@ -22,32 +23,53 @@ except ImportError:  # pragma: no cover
 
 FIX = HERE / "fixtures"
 
-FAKE_RUNTIME = r"""
+# The real local runtime (assets/dp-local.js) over a fake daemon: fetch and EventSource stand in for the HTTP API, so
+# the page runs exactly as the daemon serves it. DP_WRITES records each PUT ([path, data]), DP_SENT each Send to
+# Claude, DP_SNAPSHOTS counts snapshot reads; DP_ES holds the EventSource objects (emit/fail drive them).
+FAKE_DAEMON = r"""
 <script>
+window.DP_SERVER = {token:"tok", project:"sample", base:"/p/sample/", timezone:"America/New_York"};
 (function(){
-  var data = window.DP_SEED; delete window.DP_LOCAL_PACK;
-  var store = {}; var subs = [];
-  store["meta/pack"] = data.meta;
-  data.decisions.forEach(function(d){ store["decisions/" + d.id] = d; });
-  function snapColl(c){ var docs = Object.keys(store).filter(function(k){ return k.split("/")[0] === c; }).map(function(k){
-      var v = store[k]; return {id:k.split("/")[1], exists:true, data:function(){ return v; }, metadata:{fromCache:false}}; });
-    return {docs:docs, size:docs.length, empty:!docs.length, metadata:{fromCache:false, hasPendingWrites:false}, docChanges:function(){ return []; }}; }
-  function notify(){ subs.forEach(function(s){ setTimeout(function(){ s(); }, 0); }); }
-  var db = {
-    doc:function(p){ return {path:p, set:function(v){ window.DP_WRITES.push([p, JSON.parse(JSON.stringify(v))]); store[p] = v; notify(); return Promise.resolve(); },
-      onSnapshot:function(cb){ var f = function(){ var v = store[p]; cb({id:p.split("/")[1], exists:!!v, data:function(){ return v; }, metadata:{fromCache:false}}); }; subs.push(f); f(); return function(){}; }}; },
-    collection:function(c){ return {onSnapshot:function(cb){ var f = function(){ cb(snapColl(c)); }; subs.push(f); setTimeout(f, 0); return function(){}; }}; }
+  var seed = window.DP_SEED; delete window.DP_LOCAL_PACK;
+  window.DP_WRITES = []; window.DP_SENT = []; window.DP_SNAPSHOTS = 0; window.DP_ES = []; window.DP_PUT_STATUS = 0;
+  window.DP_LISTENING = true; window.DP_COMMENTS = [];
+  var versions = {};
+  function reply(status, obj){ return Promise.resolve(new Response(JSON.stringify(obj), {status:status, headers:{"Content-Type":"application/json"}})); }
+  window.fetch = function(url, o){
+    o = o || {}; var path = String(url), m = o.method || "GET";
+    if ((o.headers || {})["X-DP-Token"] !== "tok") return reply(403, {error:"forbidden"});
+    if (/\/snapshot$/.test(path)){
+      window.DP_SNAPSHOTS++;
+      return reply(200, {seq:1, meta:{version:1, data:seed.meta},
+        decisions:seed.decisions.map(function(d){ return {id:d.id, version:1, data:d}; }), responses:[], comments:[]});
+    }
+    if (/\/responses\//.test(path) && m === "PUT"){
+      if (window.DP_PUT_STATUS) return reply(window.DP_PUT_STATUS, {error:"version mismatch", code:"invalid_argument"});
+      var id = decodeURIComponent(path.split("/responses/")[1]), body = JSON.parse(o.body);
+      window.DP_WRITES.push(["responses/" + id, body.data]);
+      versions[id] = (versions[id] || 0) + 1;
+      return reply(200, {version:versions[id]});
+    }
+    if (/\/listening$/.test(path)) return reply(200, {listening:window.DP_LISTENING});
+    if (/\/send$/.test(path) && m === "POST"){
+      window.DP_SENT.push(JSON.parse(o.body));
+      return reply(200, {msg_id:"m_1", delivery:window.DP_LISTENING ? "routed" : "queued"});
+    }
+    if (/\/assets$/.test(path)) return reply(200, {id:"0123456789abcdef"});
+    if (/\/comments$/.test(path)){ window.DP_COMMENTS.push(JSON.parse(o.body)); return reply(200, {id:"c_1"}); }
+    return reply(404, {error:"not found"});
   };
-  var user = {id:function(){ return Promise.resolve("u_test"); }, isOwner:function(){ return Promise.resolve(true); }};
-  window.DP_WRITES = []; window.DP_SENT = []; window.DP_SEND_CHECKS = 0;
-  var seq = window.DP_CAN_SEND;
-  var comments = seq ? {
-    canSendToClaude:function(){ window.DP_SEND_CHECKS++; return Promise.resolve(seq.length > 1 ? seq.shift() : seq[0]); },
-    sendToClaude:function(o){ window.DP_SENT.push(o); return Promise.resolve(); },
-    anchorFor:function(){ return Promise.resolve("anchor-1"); }} : null;
+  function FakeES(url){ this.url = url; this.l = {}; window.DP_ES.push(this); var me = this; setTimeout(function(){ if (me.onopen) me.onopen(); }, 0); }
+  FakeES.prototype.addEventListener = function(t, f){ (this.l[t] = this.l[t] || []).push(f); };
+  FakeES.prototype.close = function(){ this.closed = true; };
+  FakeES.prototype.emit = function(t, data, id){ (this.l[t] || []).forEach(function(f){ f({data:JSON.stringify(data), lastEventId:String(id || "")}); }); };
+  FakeES.prototype.fail = function(){ if (this.onerror) this.onerror(); };
+  window.EventSource = FakeES;
   window.confirm = function(){ throw new Error("window.confirm must not be used"); };
-  window.claude = {use:function(n){ return Promise.resolve(n === "db" ? db : n === "user" ? user : n === "comments" ? comments : null); }};
 })();
+</script>
+<script>
+""" + (dp.PLUGIN / "assets" / "dp-local.js").read_text() + """
 </script>
 """
 
@@ -59,9 +81,10 @@ class TestPage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="dp-page-")
-        cls.old_env = {k: os.environ.get(k) for k in ("DECISION_PACK_HOME", "XDG_CONFIG_HOME", "DP_TIMEZONE")}
+        cls.old_env = {k: os.environ.get(k) for k in ("DECISION_PACK_HOME", "XDG_CONFIG_HOME", "DP_TIMEZONE",
+                                                       "DP_STATE_DIR", "DP_NO_DAEMON")}
         os.environ.update(DECISION_PACK_HOME=cls.tmp, XDG_CONFIG_HOME=str(Path(cls.tmp) / "config"),
-                          DP_TIMEZONE="America/New_York")
+                          DP_TIMEZONE="America/New_York", DP_STATE_DIR=str(Path(cls.tmp) / "state"), DP_NO_DAEMON="1")
         pack = json.loads((FIX / "sample-pack.json").read_text().replace("{FIX}", str(FIX)))
         dp.save_pack(pack)
         cls.local = dp.local_html(pack)
@@ -70,10 +93,7 @@ class TestPage(unittest.TestCase):
         end = html.index("</script>", start) + len("</script>")
         seed = html[start:end].replace("window.DP_LOCAL_PACK=", "window.DP_LOCAL_PACK=window.DP_SEED=")
         cls.live = Path(cls.tmp) / "live.html"
-        cls.live.write_text(html[:start] + seed + FAKE_RUNTIME + html[end:])
-        cls.live_send = Path(cls.tmp) / "live_send.html"
-        cls.live_send.write_text(html[:start] + seed + '<script>window.DP_CAN_SEND=["no_session","available"];</script>'
-                                 + FAKE_RUNTIME + html[end:])
+        cls.live.write_text(html[:start] + seed + FAKE_DAEMON + html[end:])
         cls.never = Path(cls.tmp) / "never.html"
         cls.never.write_text(dp.TEMPLATE.read_text().replace("<!--DP_LOCAL-->", NEVER))
         cls.pw = sync_playwright().start()
@@ -217,22 +237,113 @@ class TestPage(unittest.TestCase):
         finally:
             ctx.close()
 
-    def test_send_button_rechecks(self):
-        """canSendToClaude says no_session at load and available later: the Send button must appear."""
-        ctx, pg = self.page(self.live_send, 390)
+    def test_send_button_posts_to_the_daemon(self):
+        """With a session listening, an answer shows the Send button; Send posts it and stamps sent_at."""
+        ctx, pg = self.page(self.live, 390)
         try:
             self.assertFalse(pg.locator("#sendbtn").is_visible())
             pg.locator("#d-Q-1 button.opt").nth(1).click()
             pg.wait_for_selector("#sendbtn:not([hidden])", timeout=3000)
-            self.assertGreaterEqual(pg.evaluate("window.DP_SEND_CHECKS"), 2)
             pg.locator("#sendbtn").click()
-            pg.wait_for_timeout(200)
+            pg.wait_for_function("window.DP_WRITES.some(function(w){ return w[1].sent_at; })", timeout=3000)
             sent = pg.evaluate("window.DP_SENT")
             self.assertEqual(len(sent), 1)
             self.assertIn("Q-1 B", sent[0]["text"])
+            self.assertEqual(sent[0]["anchor"], "pack")
+            self.assertIn("Claude is on it", pg.inner_text("#sendbar"))
             # times use the pack's configured zone (meta.timezone) and its own abbreviation
             self.assertRegex(pg.evaluate("window.DP_WRITES[window.DP_WRITES.length - 1][1].answered_at_local"),
                              r"^\w{3} \w{3} \d+ \d+:\d\d [AP]M (EST|EDT)$")
+            self.assertEqual(pg.evaluate("window.DP_WRITES[0][1].answered_by"), "local")
+        finally:
+            ctx.close()
+
+    def test_no_session_listening_says_saved_not_sent(self):
+        """The last session went away: Send keeps the message queued, says Claude picks it up later (never "Claude is
+        on it"), and the Send button goes away until a session listens again."""
+        ctx, pg = self.page(self.live, 390)
+        try:
+            pg.locator("#d-Q-1 button.opt").nth(1).click()
+            pg.wait_for_selector("#sendbtn:not([hidden])", timeout=3000)
+            pg.evaluate("window.DP_LISTENING = false")
+            pg.locator("#sendbtn").click()
+            pg.wait_for_function("document.getElementById('sendtext').textContent.indexOf('next time it checks') >= 0",
+                                 timeout=3000)
+            self.assertNotIn("Claude is on it", pg.inner_text("#sendbar"))
+            pg.wait_for_selector("#sendbtn", state="hidden", timeout=3000)
+            self.assertEqual(len(pg.evaluate("window.DP_SENT")), 1)  # it is queued for the next session
+        finally:
+            ctx.close()
+
+    def test_comment_threads_show_as_pins(self):
+        """A comment thread (its own, or one pushed over SSE with Claude's reply) shows as a pin; resolved ones go."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.wait_for_function("window.DP_ES.length > 0", timeout=3000)
+            pg.evaluate("""window.DP_ES[window.DP_ES.length - 1].emit('comment', {id:'c_9', anchor:'Q-1', text:'ZZTHREADTEXT',
+                at:1796000000, replies:[{id:'r_1', text:'ZZREPLY', by:'claude', at:1796000100}], resolved:false}, 5)""")
+            pin = pg.wait_for_selector('[data-dp-pin="c_9"]', timeout=3000)
+            self.assertEqual(pin.inner_text(), "2")
+            pin.click()
+            body = pg.inner_text("body")
+            self.assertIn("ZZTHREADTEXT", body)
+            self.assertIn("ZZREPLY", body)
+            pg.evaluate("""window.DP_ES[window.DP_ES.length - 1].emit('comment', {id:'c_9', anchor:'Q-1', text:'ZZTHREADTEXT',
+                replies:[], resolved:true}, 6)""")
+            pg.wait_for_selector('[data-dp-pin="c_9"]', state="detached", timeout=3000)
+        finally:
+            ctx.close()
+
+    def test_comment_mode_toggle_opens_composer_on_click(self):
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("window.prompt = function(){ return 'ZZCLICKCOMMENT'; }")
+            pg.locator('button[data-dp-host]', has_text="Comment").click()
+            self.assertEqual(pg.locator('button[data-dp-host][aria-pressed="true"]').count(), 1)
+            pg.locator("#d-Q-2").click(position={"x": 20, "y": 20})
+            pg.wait_for_function("window.DP_COMMENTS.length === 1", timeout=3000)
+            self.assertEqual(pg.evaluate("window.DP_COMMENTS[0]"), {"anchor": "Q-2", "text": "ZZCLICKCOMMENT"})
+            self.assertEqual(pg.locator('button[data-dp-host][aria-pressed="true"]').count(), 0)  # one comment per click
+        finally:
+            ctx.close()
+
+    def test_conflict_makes_page_read_only(self):
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("window.DP_PUT_STATUS = 409")
+            pg.locator("#d-Q-1 button.opt").nth(1).click()
+            pg.wait_for_function("document.body.innerText.indexOf('Saving is off for you here') >= 0", timeout=3000)
+            self.assertTrue(pg.locator("#d-Q-2 button.opt").first.is_disabled())  # read-only: answer buttons off
+            self.assertEqual(pg.evaluate("window.DP_WRITES"), [])
+        finally:
+            ctx.close()
+
+    def test_sse_delta_updates_card_live(self):
+        """Claude records an answer: the daemon's decision event flips the card to decided without a reload."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            self.assertEqual(pg.locator("article.card.open").count(), 3)
+            pg.evaluate("""(function(){ var es = window.DP_ES[window.DP_ES.length - 1];
+              var d = JSON.parse(JSON.stringify(window.DP_SEED.decisions[0]));
+              d.status = "decided"; d.outcome = {choice_key:"A", label:d.options[0].button, by:"user",
+                decided_at:"2026-12-07T20:00:00Z", decided_at_local:"Mon Dec 7 3:00 PM EST"};
+              d.synced_answer_at = "2026-12-07T20:00:00Z";
+              es.emit("decision", {id:d.id, version:2, data:d}, 7); })()""")
+            pg.wait_for_function("document.querySelectorAll('article.card.open').length === 2", timeout=3000)
+            self.assertIn("Change my answer", pg.inner_text("#d-Q-1"))
+        finally:
+            ctx.close()
+
+    def test_sse_reconnect_takes_a_fresh_snapshot(self):
+        ctx, pg = self.page(self.live, 390)
+        try:
+            self.assertEqual(pg.evaluate("window.DP_SNAPSHOTS"), 1)
+            pg.evaluate("window.DP_ES[0].fail()")
+            pg.wait_for_function("window.DP_SNAPSHOTS === 2 && window.DP_ES.length === 2", timeout=4000)
+            self.assertTrue(pg.evaluate("window.DP_ES[0].closed"))
+            self.assertIn("since=1", pg.evaluate("window.DP_ES[1].url"))
+            self.assertEqual(pg.locator("article.card.open").count(), 3)
+            self.assertEqual(pg._errors, [])
         finally:
             ctx.close()
 

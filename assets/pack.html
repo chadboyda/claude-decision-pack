@@ -1078,7 +1078,7 @@ window.addEventListener("resize", function(){ placeThreads(); });
 document.getElementById("sendbtn").addEventListener("click", onSend);
 
 function loaded(){ if (!S.loaded){ S.loaded = true; clearTimeout(S.timer); render(); deepLink(); } else render(); }
-function failLoad(){ if (!S.loaded) banner("Could not load decisions. Reload, or tell Claude 'sync " + ((S.meta && S.meta.project) || "<project>") + "'.", true); }
+function failLoad(){ if (!S.loaded) banner("Could not load decisions. Run `decision-pack ensure`, then reload.", true); }
 
 function startLocal(p){
   S.meta = p.meta; (p.decisions||[]).forEach(function(d){ S.decisions[d.id] = d; });
