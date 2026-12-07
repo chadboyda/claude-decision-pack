@@ -44,4 +44,6 @@ Gated cards (checkout, pricing, new visuals, sign-in) need a before/after pair a
 - After making a PNG, **Read it**, then `decision-pack viewed <ID> <png> --project <p>`. Lint blocks unviewed shots.
 
 ## Reuse first
-Copy shots an earlier artifact already published (`files: {"shots/x.png": {artifact, path}}` or `from_url` + `asset_ids`). Re-annotate only where callouts carry internal words.
+Reuse a shot an earlier pack already has by its local path: point the new shot's `path` at the same file. The server
+serves each pack's shots by file name from the paths in its pack.json, so nothing is uploaded. Re-annotate only where
+callouts carry internal words.

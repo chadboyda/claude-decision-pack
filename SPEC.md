@@ -2,6 +2,20 @@
 
 Data home: `$DECISION_PACK_HOME`, else `home` in `${XDG_CONFIG_HOME:-~/.config}/decision-pack/config.json`, else `~/.decision-pack`. Called `<home>` below. All settings: README "Configuration".
 
+## 0. Local-first (0.6.0)
+
+Packs no longer live in claude.ai Artifacts. The plugin runs one local daemon (`lib/dpd.py`, started by
+`decision-pack ensure`) that serves every pack at `http://127.0.0.1:47851/p/<project>/`. pack.json and
+decisions.jsonl stay the source of truth; the page's answers land in `<project>/store/responses/<id>.json`.
+The page (`assets/pack.html`, unchanged apart from one hint string) gets `window.claude` from
+`assets/dp-local.js`, which implements the same `db`/`user`/`assets`/`comments` shapes against the local API
+(snapshot + SSE). Answers reach the owning session through the plugin monitor (`decision-pack monitor`), with the
+hooks module as fallback; Claude reads them with `decision-pack sync <project> --apply`, and every pack.json write
+reaches an open page within a second. `decision-pack migrate` moves pre-0.6.0 packs (rebuilds responses from
+artifact dumps, chat answers and the log; queues the ones that never reached a session). Sections 8.1-8.2, 8.5
+steps 1-5 and the poll cron in 4a describe the artifact path, kept only for `decision-pack export-artifact`
+(`skills/decision-pack/references/artifact-export.md`). The local path: `references/local-server.md`.
+
 ## 1. The problem
 
 Decisions are hard to make when a) the question comes with no visual context (mockups, screenshots, before/after) and b) there is no interactive place to answer with context attached, so Claude knows what the answer refers to.
@@ -308,7 +322,7 @@ Page code:
 2. Later sends: no page republish. Upload new PNGs with `Artifact publish asset:true file_paths` (25 per call), write `asset_url` into pack.json, then re-run `decision-pack seed`.
 3. `decision-pack seed <project>` writes ArtifactData batch files (50 writes and 1 MiB per batch, split otherwise). The session runs `ArtifactData batch` with each file. Existing docs use `if_version` from a fresh read.
 4. `ArtifactComments watch` on the URL. Confirm the result says auto-replies are armed. Never claim a watch the result did not confirm. `decision-pack register <project> <url> --wake armed|not_armed` records the publishing account; anything but armed prints the poll step.
-4a. Not armed (the claude-artifacts MCP always answers `wake: not_armed, reason: no_address` to a local session; only cloud sessions can be woken there): the main session creates or updates one recurring CronCreate (`*/2 * * * *`) whose prompt is `decision-pack poll --cron-prompt`. Each run: `decision-pack poll --json` (only the packs to watch: readable, with an open card or one decided in the last 7 days; when none are left, the run deletes the cron), then one `db_query` on `responses` per pack, filtered `answered_at > since` (oldest last-synced answer among the watched cards, less 10 minutes; null while one never synced). `decision-pack poll --new <project> '<json>'` keeps only answers newer than each card's `synced_answer_at`. Nothing new: no output. New answers: `sync-plan`. A failed poll or query: one line to the user, cron kept. A query that fails with not found: `decision-pack poll --unreadable <project>`. See runtime.md "Watch ownership" for what arms a wake.
+4a. Not armed (the claude-artifacts MCP always answers `wake: not_armed, reason: no_address` to a local session; only cloud sessions can be woken there): the main session creates or updates one recurring CronCreate (`*/2 * * * *`) whose prompt is `decision-pack poll --cron-prompt`. Each run: `decision-pack poll --json` (only the packs to watch: readable, with an open card or one decided in the last 7 days; when none are left, the run deletes the cron), then one `db_query` on `responses` per pack, filtered `answered_at > since` (oldest last-synced answer among the watched cards, less 10 minutes; null while one never synced). `decision-pack poll --new <project> '<json>'` keeps only answers newer than each card's `synced_answer_at`. Nothing new: no output. New answers: `sync-plan`. A failed poll or query: one line to the user, cron kept. A query that fails with not found: `decision-pack poll --unreadable <project>`. See artifact-export.md "Watch ownership" for what arms a wake.
 5. Verify once: `ArtifactData list` of `decisions` and `responses`, plus a `list` with `as_level: "view"`. Report in one line what was and was not exercised.
 
 ### 8.3 Todo Watch link (optional desk view)
@@ -387,7 +401,8 @@ decision-pack/
     card-rules.md                   question titles, BLUF, ≤3 options, doors, defaults, no bundling, plain words, IDs in Details only, one final answer
     visuals.md                      section 7 table, callout rules, sizes, production-look checklist
     answers.md                      response schema, chat mapping, conflicts, record order
-    runtime.md                      capabilities, db rules, seed batches, if_version, verify, watch ownership, customAnchors fallback
+    artifact-export.md              the rare claude.ai share: capabilities, db rules, seed batches, if_version, watch ownership
+    local-server.md                 the daemon: port, state dir, routes, guards, answer queue, troubleshooting
     example-pack.md                 a text-only review section rewritten as a pack
   assets/pack.html                  the one page template
   bin/decision-pack                 #!/bin/sh wrapper: exec python3 -I "<plugin>/lib/dp.py" "$@"

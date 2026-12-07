@@ -1,0 +1,7 @@
+[
+  {
+    "name": "decision-pack",
+    "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/decision-pack\" monitor",
+    "description": "Answers from decision pages"
+  }
+]

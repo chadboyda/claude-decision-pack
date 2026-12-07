@@ -18,12 +18,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import dp  # noqa: E402
 import schema  # noqa: E402
+import store  # noqa: E402
 
 FIX = HERE / "fixtures"
 # Optional: point DP_TW_PARSER_DIR at a Todo Watch daemon folder (holding detail.py) to run its real parser.
 TW_DETAIL = Path(os.environ["DP_TW_PARSER_DIR"]) if os.environ.get("DP_TW_PARSER_DIR") else None
 ENV_KEYS = ("DECISION_PACK_HOME", "XDG_CONFIG_HOME", "DP_TIMEZONE", "DP_LEDGER", "DP_MEMORY_DIR",
-            "DP_TRANSCRIPTS_DIR", "DP_NOW", "DP_TW_BIN", "DP_STOP_HOOK", "CLAUDE_CONFIG_DIR")
+            "DP_TRANSCRIPTS_DIR", "DP_NOW", "DP_TW_BIN", "DP_STOP_HOOK", "CLAUDE_CONFIG_DIR", "DP_STATE_DIR",
+            "DP_NO_DAEMON", "CLAUDE_CODE_SESSION_ID")
 
 
 def isolate(tmp):
@@ -40,6 +42,9 @@ def isolate(tmp):
     os.environ.pop("DP_STOP_HOOK", None)
     os.environ["HOME"] = str(Path(tmp) / "home")  # keeps the real ~/.decision-pack and ~/.claude.json out
     os.environ.pop("CLAUDE_CONFIG_DIR", None)
+    os.environ["DP_STATE_DIR"] = str(Path(tmp) / "state")  # never the real daemon's queue or daemon.json
+    os.environ["DP_NO_DAEMON"] = "1"  # unit tests start no background daemon
+    os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
     return old
 
 
@@ -684,26 +689,31 @@ class TestReviewFixes(Base):
         self.assertEqual(dp.hook_stop(ask)["decision"], "block")
 
     def test_session_start_hook(self):
-        self.assertEqual(dp.hook_session_start(), "")
-        pack = dp.load_pack("sample")
-        pack["artifact_url"] = "https://claude.ai/artifact/xyz"
-        dp.save_pack(pack)
         os.environ["DP_NOW"] = "2026-11-19T00:30:00Z"
-        out = dp.hook_session_start()
-        self.assertIn("decision-pack sync-plan sample", out)
+        out = dp.hook_session_start({"session_id": "s1", "cwd": self.tmp})
+        self.assertIn("not on the local server yet", out)  # an unmigrated pack is named, with its migrate step
+        self.assertIn("decision-pack migrate sample", out)
+        dp.publish_local(dp.load_pack("sample"), cwd=self.tmp, ensure=False)
+        out = dp.hook_session_start({"session_id": "s1", "cwd": self.tmp})
+        self.assertIn("http://127.0.0.1:47851/p/sample/", out)
+        self.assertIn("decision-pack sync sample", out)
         self.assertIn("past due: Q-1", out)
+        self.assertNotIn("CronCreate", out)
+        self.assertNotIn("account", out)
         self.assertEqual(dp.read_log(), [])  # never applies anything
 
-    def test_sync_plan_steps_arm_watch(self):
+    def test_sync_plan_steps_are_local(self):
         out = io.StringIO()
         with redirect_stdout(out):
             dp.main(["sync-plan", "sample"])
-        self.assertIn("0. ArtifactComments watch", out.getvalue())
+        self.assertIn("0. decision-pack migrate sample", out.getvalue())
+        self.assertIn("1. decision-pack sync sample", out.getvalue())
         self.assertIn("never run due on its own", out.getvalue())
+        self.assertNotIn("Artifact", out.getvalue())
 
 
-class TestPollAndAccounts(Base):
-    """Fallback poll across every pack home, and packs owned by another claude.ai account."""
+class TestLocal(Base):
+    """The local server path: publish, the store, sync, poll, mirrors, lint, hooks and Todo Watch links."""
 
     def run_dp(self, *args):
         out = io.StringIO()
@@ -711,126 +721,48 @@ class TestPollAndAccounts(Base):
             dp.main(list(args))
         return out.getvalue()
 
-    def sign_in(self, account):
-        """What Claude Code writes to ~/.claude.json for the signed-in claude.ai account."""
-        cj = Path(os.environ["HOME"]) / ".claude.json"
-        cj.parent.mkdir(parents=True, exist_ok=True)
-        cj.write_text(json.dumps({"oauthAccount": {"accountUuid": account, "emailAddress": "x@y.z"}}))
+    def publish(self, project="sample"):
+        return self.run_dp("publish", project, "--force", "--cwd", self.tmp, "--session", "sess-1").strip()
 
-    def poll_json(self):
-        return json.loads(self.run_dp("poll", "--json"))["watch"]
+    def answer(self, did, key="B", at="2026-12-07T20:00:00.000Z", project="sample", **kw):
+        data = {"decision_id": did, "decision_version": 1, "kind": "pick", "choice_key": key, "choice_label": key,
+                "note": "", "regions": [], "asset_ids": [], "source": "page", "answered_at": at, "sent_at": None}
+        data.update(kw)
+        return store.put_response(dp.pack_dir(project), did, data)
 
-    def second_home_pack(self, project="other"):
-        """A pack in ~/.decision-pack, the home a session lands in when it ran without the config."""
-        os.environ["DECISION_PACK_HOME"] = str(Path(os.environ["HOME"]) / ".decision-pack")
-        pk = sample()
-        pk["project"] = project
-        dp.save_pack(pk)
-        self.run_dp("register", project, "https://claude.ai/artifact/SlugTwo")
-        os.environ["DECISION_PACK_HOME"] = self.tmp
-
-    def test_current_account_reads_claude_json(self):
-        self.assertIsNone(dp.current_account())
-        self.sign_in("acct-1")
-        self.assertEqual(dp.current_account(), "acct-1")
-        cfg = Path(self.tmp) / "claude-cfg"
-        cfg.mkdir()
-        (cfg / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "acct-2"}}))
-        os.environ["CLAUDE_CONFIG_DIR"] = str(cfg)
-        self.assertEqual(dp.current_account(), "acct-2")
-
-    def test_register_records_account_and_wake(self):
-        self.sign_in("acct-1")
-        out = self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
-        self.assertIn("Wake not armed", out)
-        self.assertIn("poll --cron-prompt", out)
+    def test_publish_writes_local_block(self):
+        url = self.publish()
+        self.assertEqual(url, "http://127.0.0.1:47851/p/sample/")
         pk = dp.load_pack("sample")
-        self.assertEqual(pk["account"], "acct-1")
-        self.assertEqual(dp.read_json(dp.registry_path())["sample"]["artifact_url"], "https://claude.ai/artifact/SlugOne")
-        out = self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne", "--wake", "armed")
-        self.assertNotIn("Wake not armed", out)
-        self.sign_in("acct-2")  # a later re-register keeps the publishing account
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
-        self.assertEqual(dp.load_pack("sample")["account"], "acct-1")
+        self.assertEqual(pk["local"]["url"], url)
+        self.assertEqual(pk["local"]["cwd"], self.tmp)
+        self.assertEqual(pk["local"]["owner_session"], "sess-1")
+        self.assertIn("served_since", pk["local"])
+        self.assertEqual(dp.read_json(dp.registry_path())["sample"]["local_url"], url)
+        since = pk["local"]["served_since"]
+        self.publish()  # idempotent: a re-publish keeps the first served time
+        self.assertEqual(dp.load_pack("sample")["local"]["served_since"], since)
 
-    def test_poll_lists_every_home(self):
-        self.sign_in("acct-1")
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
-        self.second_home_pack()
+    def test_publish_renames_artifact_url(self):
         pk = dp.load_pack("sample")
-        pk["decisions"][0]["synced_answer_at"] = "2026-12-04T22:47:19.631Z"
+        pk["artifact_url"] = "https://claude.ai/artifact/Old"
         dp.save_pack(pk)
-        rows = {r["project"]: r for r in self.poll_json()}
-        # Q-2 and Q-3 of sample never synced, so the cron reads all its responses (since null); poll --new filters
-        self.assertEqual(rows, {"sample": {"project": "sample", "slug": "SlugOne", "since": None},
-                                "other": {"project": "other", "slug": "SlugTwo", "since": None}})
-        for d in pk["decisions"]:
-            d["synced_answer_at"] = "2026-12-04T22:47:19.631Z"
-        pk["decisions"][1]["synced_answer_at"] = "2026-12-04T22:40:00Z"
-        dp.save_pack(pk)
-        # the oldest synced answer among watched cards, less the 10-minute look-back
-        self.assertEqual({r["project"]: r["since"] for r in self.poll_json()}["sample"], "2026-12-04T22:30:00Z")
-        text = self.run_dp("poll")
-        self.assertIn("2 to watch", text)
-        self.assertIn("watch other slug=SlugTwo account=acct-1 last_answer_at=none", text)
-        self.assertIn("watch sample slug=SlugOne account=acct-1 last_answer_at=2026-12-04T22:47:19.631Z", text)
-        self.assertIn("home=" + str(Path(os.environ["HOME"]) / ".decision-pack"), text)
-        # a pack outside the active home still loads by name
-        self.assertEqual(dp.load_pack("other")["project"], "other")
-
-    def test_closed_packs_are_summarized_not_watched(self):
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
+        self.publish()
         pk = dp.load_pack("sample")
-        for d in pk["decisions"]:
-            d["status"] = "decided"
-            d["mirrors"] = {"log": True, "todo_watch": True, "page": True}
-        dp.save_pack(pk)
-        text = self.run_dp("poll")
-        self.assertIn("0 to watch", text)
-        self.assertIn("closed (1): sample", text)
-        self.assertEqual(dp.hook_session_start(), "")
+        self.assertNotIn("artifact_url", pk)
+        self.assertEqual(pk["legacy_artifact_url"], "https://claude.ai/artifact/Old")
 
-    def test_other_account_is_flagged_not_polled(self):
-        self.sign_in("old-acct")
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
-        self.sign_in("new-acct")
-        self.assertEqual(self.poll_json(), [])
-        self.assertIn("unreadable from this account: switch back or share", self.run_dp("poll"))
-        out = dp.hook_session_start()
-        self.assertIn("unreadable from this account: switch back or share", out)
-        self.assertNotIn("sync-plan sample", out)
-        self.assertNotIn("CronCreate", out)
+    def test_poll_json_reads_local_store(self):
+        self.publish()
+        self.assertEqual(json.loads(self.run_dp("poll", "--json"))["watch"],
+                         [{"project": "sample", "url": "http://127.0.0.1:47851/p/sample/", "unsynced": 0}])
+        self.answer("Q-1")
+        self.assertEqual(json.loads(self.run_dp("poll", "--json"))["watch"][0]["unsynced"], 1)
+        self.assertIn("sample: 1 new answer (Q-1)", self.run_dp("poll", "--local"))
+        self.assertEqual(json.loads(self.run_dp("poll", "--new", "sample")),
+                         [{"decision_id": "Q-1", "answered_at": "2026-12-07T20:00:00.000Z"}])
 
-    def test_unreadable_marks_legacy_pack(self):
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
-        pk = dp.load_pack("sample")
-        pk.pop("account")  # a pack registered before accounts were recorded
-        dp.save_pack(pk)
-        self.sign_in("new-acct")
-        self.assertEqual(len(self.poll_json()), 1)
-        self.run_dp("poll", "--unreadable", "sample")
-        self.assertEqual(self.poll_json(), [])
-        self.assertIn("sample slug=SlugOne account=unknown: could not be read from this account", self.run_dp("poll"))
-        self.assertIn("could not be read from this account", dp.hook_session_start())
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")  # after sharing: watch again
-        self.assertEqual(len(self.poll_json()), 1)
-
-    def test_unreadable_without_a_known_account_still_sticks(self):
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
-        self.run_dp("poll", "--unreadable", "sample")  # no ~/.claude.json: account unknown
-        self.assertEqual(self.poll_json(), [])
-
-    def test_new_url_takes_the_current_account(self):
-        self.sign_in("old-acct")
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
-        self.sign_in("new-acct")
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugNew")  # republished after the switch
-        self.assertEqual(dp.load_pack("sample")["account"], "new-acct")
-        self.assertEqual([r["slug"] for r in self.poll_json()], ["SlugNew"])
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugNew", "--account", "acct-x")
-        self.assertEqual(dp.load_pack("sample")["account"], "acct-x")
-
-    def test_poll_new_drops_synced_answers(self):
+    def test_poll_new_with_json_still_works(self):
         pk = dp.load_pack("sample")
         pk["decisions"][0]["synced_answer_at"] = "2026-12-04T22:00:00Z"
         dp.save_pack(pk)
@@ -841,30 +773,108 @@ class TestPollAndAccounts(Base):
         self.assertEqual([(r["decision_id"], r["answered_at"]) for r in new],
                          [("Q-2", "2026-12-04T21:00:00Z"), ("Q-1", "2026-12-04T22:05:00Z")])
 
-    def test_recently_decided_pack_stays_watched(self):
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
-        pk = dp.load_pack("sample")
-        for d in pk["decisions"]:
-            d.update(status="decided", synced_answer_at="2026-12-04T22:00:00Z",
-                     outcome={"decided_at": "2026-12-04T22:00:00Z"}, mirrors={"log": True, "todo_watch": True, "page": True})
-        dp.save_pack(pk)
-        os.environ["DP_NOW"] = "2026-12-05T00:00:00Z"
-        self.assertEqual(self.poll_json()[0]["since"], "2026-12-04T21:50:00Z")  # the page lets them change an answer
-        os.environ["DP_NOW"] = "2026-12-20T00:00:00Z"
-        self.assertEqual(self.poll_json(), [])
+    def test_cron_prompt_has_no_db_query(self):
+        prompt = self.run_dp("poll", "--cron-prompt")
+        self.assertNotIn("db_query", prompt)
+        self.assertIn("poll --local", prompt)
+        self.assertIn("CronDelete this job", prompt)
+        self.assertIn("no text at all", prompt)
+        self.assertIn("nothing to mark", self.run_dp("poll", "--unreadable", "sample"))
 
-    def test_broken_files_are_named_not_fatal(self):
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
-        (Path(self.tmp) / "broken").mkdir()
-        (Path(self.tmp) / "broken" / "pack.json").write_text("{bad")
-        out = json.loads(self.run_dp("poll", "--json"))
-        self.assertEqual([r["project"] for r in out["watch"]], ["sample"])
-        self.assertIn("broken", out["errors"][0])
-        self.assertIn("skipped files that are not readable packs", dp.hook_session_start())
-        cj = Path(os.environ["HOME"]) / ".claude.json"
-        cj.parent.mkdir(parents=True, exist_ok=True)
-        cj.write_text("{not json")
-        self.assertIsNone(dp.current_account())
+    def test_sync_apply_updates_synced_answer_at(self):
+        self.publish()
+        self.answer("Q-1", note="later is fine")
+        plan = json.loads(self.run_dp("sync", "sample"))
+        self.assertEqual([r["decision_id"] for r in plan], ["Q-1"])
+        q = store.Queue()
+        q.add_answer("sample", "Q-1")
+        res = json.loads(self.run_dp("sync", "sample", "--apply", "--no-tw"))
+        self.assertEqual([(r["id"], r["choice"], r["status"]) for r in res["recorded"]], [("Q-1", "B", "decided")])
+        self.assertEqual(res["queue_cleared"], 1)  # the batch has nothing left to say
+        d = dp.find(dp.load_pack("sample"), "Q-1")
+        self.assertEqual(d["synced_answer_at"], "2026-12-07T20:00:00.000Z")
+        self.assertEqual(d["status"], "decided")
+        self.assertEqual(dp.read_log()[-1]["words"], "later is fine")
+        self.assertEqual(json.loads(self.run_dp("sync", "sample")), [])  # a second sync finds nothing new
+
+    def test_log_rebuilt_response_keeps_its_source(self):
+        self.publish()
+        self.answer("Q-1", source="log", log_source="chat")
+        self.run_dp("sync", "sample", "--apply", "--no-tw")
+        self.assertEqual(dp.read_log()[-1]["source"], "chat")
+
+    def test_record_sets_page_mirror_on_local_packs(self):
+        r = dp.record("sample", "Q-1", "A", answered_at="2026-12-07T20:00:00Z", use_tw=False)
+        self.assertFalse(dp.find(dp.load_pack("sample"), "Q-1")["mirrors"]["page"])  # not local: the page needs a write
+        self.publish()
+        dp.record("sample", "Q-2", "A", answered_at="2026-12-07T20:00:00Z", use_tw=False)
+        self.assertTrue(dp.find(dp.load_pack("sample"), "Q-2")["mirrors"]["page"])
+        self.run_dp("outcome", "sample", "Q-2", "shipped")
+        self.assertTrue(dp.find(dp.load_pack("sample"), "Q-2")["mirrors"]["page"])
+        self.assertTrue(r["page_update"].endswith("decisions-Q-1-update.json"))  # still written, for exports
+
+    def test_local_packs_need_no_page_mirror(self):
+        d = {"status": "decided", "mirrors": {"log": True, "todo_watch": True, "page": False}}
+        self.assertTrue(dp.is_unclosed(d))
+        self.assertFalse(dp.is_unclosed(d, local=True))
+
+    def test_mirrored_page_is_a_no_op(self):
+        self.publish()
+        out = self.run_dp("mirrored", "sample", "Q-1", "page")
+        self.assertIn("nothing to do on the local server", out)
+        self.assertTrue(dp.find(dp.load_pack("sample"), "Q-1")["mirrors"]["page"])
+
+    def test_lint_allows_local_url_only(self):
+        self.publish()
+        self.assertFalse([e for e in self.lint_errors(dp.load_pack("sample")) if "localhost" in e])
+        pk = dp.load_pack("sample")
+        pk["decisions"][0]["bluf"] = "see http://127.0.0.1:47851/p/sample/"
+        self.assertTrue([e for e in self.lint_errors(pk) if "localhost URL in card text" in e])
+        pk = dp.load_pack("sample")
+        pk["local"]["url"] = "http://localhost:3000/x"
+        self.assertTrue([e for e in self.lint_errors(pk) if "not the decision-pack server" in e])
+
+    def test_pack_link_re_matches_local_urls(self):
+        self.assertTrue(dp.PACK_LINK_RE.search("2 decisions: http://127.0.0.1:47851/p/sample/"))
+        self.assertTrue(dp.PACK_LINK_RE.search("see http://localhost:47852/p/x/#d-Q-1"))
+        self.assertFalse(dp.asks_in_chat("Two cards for you: http://127.0.0.1:47851/p/sample/ ?"))
+        self.assertTrue(dp.asks_in_chat("Should I deploy http://127.0.0.1:3000/ now?"))
+
+    def test_tw_link_uses_local_url(self):
+        self.publish()
+        out = self.run_dp("tw-link", "sample")
+        self.assertIn("'http://127.0.0.1:47851/p/sample/#d-Q-1'", out)
+        st = Path(os.environ["DP_STATE_DIR"])
+        st.mkdir(parents=True, exist_ok=True)
+        (st / "daemon.json").write_text(json.dumps({"port": 47853, "token": "x"}))
+        self.assertIn("http://127.0.0.1:47853/p/sample/#d-Q-1", self.run_dp("tw-link", "sample"))
+
+    def test_due_reads_local_store(self):
+        self.publish()
+        os.environ["DP_NOW"] = "2026-11-19T00:30:00Z"  # Q-1's default is past due
+        self.answer("Q-1", key="B", at="2026-11-18T20:00:00Z")  # ...but they answered B before it
+        out = self.run_dp("due", "sample", "--no-tw")
+        d = dp.find(dp.load_pack("sample"), "Q-1")
+        self.assertEqual((d["status"], d["outcome"]["choice_key"]), ("decided", "B"))
+        self.assertNotIn("went with", out)
+
+    def test_register_without_url_is_local(self):
+        out = self.run_dp("register", "sample", "--session", "s9")
+        self.assertIn("http://127.0.0.1:47851/p/sample/", out)
+        pk = dp.load_pack("sample")
+        self.assertEqual(pk["local"]["owner_session"], "s9")
+        self.run_dp("register", "sample", "--artifact", "https://claude.ai/artifact/Share", "--wake", "armed")
+        self.assertEqual(dp.load_pack("sample")["shared_url"], "https://claude.ai/artifact/Share")
+
+    def test_session_start_adopts_and_counts_waiting(self):
+        self.publish()  # owner sess-1, which no daemon hears (no daemon at all here)
+        self.answer("Q-1")
+        out = dp.hook_session_start({"session_id": "sess-2", "cwd": self.tmp})
+        self.assertIn("1 answer waiting in sample", out)
+        self.assertIn("this session now owns sample", out)
+        self.assertEqual(dp.load_pack("sample")["local"]["owner_session"], "sess-2")
+        self.assertIn("CronDelete", out)  # once
+        self.assertNotIn("CronDelete", dp.hook_session_start({"session_id": "sess-2", "cwd": self.tmp}))
 
     def test_writes_follow_a_pack_in_another_home(self):
         second = Path(os.environ["HOME"]) / ".decision-pack"
@@ -873,31 +883,27 @@ class TestPollAndAccounts(Base):
         pk["project"] = "other"
         dp.save_pack(pk)
         os.environ["DECISION_PACK_HOME"] = self.tmp
-        self.run_dp("register", "other", "https://claude.ai/artifact/SlugTwo")
+        self.publish("other")
         self.assertFalse((Path(self.tmp) / "other").exists())
         self.assertIn("other", dp.read_json(second / "registry.json"))
-        self.assertEqual(dp.outbox("other"), second / "other" / "outbox")
         dp.record("other", "Q-1", "A", answered_at="2026-12-04T22:00:00Z", use_tw=False)
         self.assertTrue((second / "decisions.jsonl").exists())
-        self.assertFalse(dp.log_path().exists())
         self.assertEqual(dp.last_choice("other", "Q-1"), "A")  # read_log reads every home
+
+    def test_broken_files_are_named_not_fatal(self):
+        self.publish()
+        (Path(self.tmp) / "broken").mkdir()
+        (Path(self.tmp) / "broken" / "pack.json").write_text("{bad")
+        out = json.loads(self.run_dp("poll", "--json"))
+        self.assertEqual([r["project"] for r in out["watch"]], ["sample"])
+        self.assertIn("broken", out["errors"][0])
+        self.assertIn("skipped files that are not readable packs", dp.hook_session_start({"session_id": "s", "cwd": self.tmp}))
 
     def test_configured_home_is_searched(self):
         cfg = dp.config_path()
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(json.dumps({"home": "$HOME/cfg-home"}))
         self.assertEqual(dp.pack_homes()[1], Path(os.environ["HOME"]) / "cfg-home")
-
-    def test_session_start_asks_for_the_poll_cron(self):
-        self.run_dp("register", "sample", "https://claude.ai/artifact/SlugOne")
-        out = dp.hook_session_start()
-        self.assertIn("decision-pack sync-plan sample", out)
-        self.assertIn("CronCreate cron='*/2 * * * *'", out)
-        prompt = self.run_dp("poll", "--cron-prompt")
-        self.assertIn("db_query", prompt)
-        self.assertIn("no text at all", prompt)
-        self.assertIn("poll --json", prompt)
-        self.assertIn("CronDelete", prompt)
 
 
 class TestImages(Base):

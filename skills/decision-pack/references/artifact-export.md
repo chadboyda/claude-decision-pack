@@ -1,4 +1,13 @@
-# Runtime (contract 0.2.96)
+# Artifact export (the rare public share)
+
+Packs live on the local server (`local-server.md`). Use this only to share one with someone off this machine:
+`decision-pack export-artifact <project>` prints the page, the files map, the seed batches and the capabilities below;
+publish them with the Artifact tools as before. The shared copy runs on the claude.ai runtime (the local shim is not in
+it). Answers come back with an ArtifactData query of `responses`, then `decision-pack poll --new <project> <dump.json>`
+and `decision-pack sync-plan <project> --responses <dir> --apply`. Record the address with
+`decision-pack register <project> --artifact <url>`.
+
+## Runtime (contract 0.2.96)
 
 ## Capabilities (first publish)
 ```json

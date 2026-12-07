@@ -2,9 +2,10 @@
 """decision-pack: build, lint, seed and read back decision packs.
 
 One pack per project at <home>/<project>/pack.json (home: $DECISION_PACK_HOME, the config file, or
-~/.decision-pack; see config() below). The page (assets/pack.html) reads the
-pack from the artifact's db; this script writes the files the session hands to the Artifact,
-ArtifactData and ArtifactComments tools, and keeps the answer log (<home>/decisions.jsonl).
+~/.decision-pack; see config() below). The local daemon (dpd.py, started by `decision-pack ensure`) serves each
+pack at http://127.0.0.1:47851/p/<project>/; the page's answers land in <project>/store/responses and reach the
+session through the plugin monitor. This script builds and lints packs, reads answers back (`sync`), records
+them, and keeps the answer log (<home>/decisions.jsonl). `export-artifact` is the rare claude.ai share.
 
 Run `decision-pack <command> --help` for each command. SPEC.md is the source of truth.
 """
@@ -24,6 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import schema  # noqa: E402
+import store  # noqa: E402
 
 PLUGIN = HERE.parent
 TEMPLATE = PLUGIN / "assets" / "pack.html"
@@ -119,21 +121,6 @@ def registry_path(home=None) -> Path:
     return (home or root()) / "registry.json"
 
 
-def current_account():
-    """The claude.ai account this machine is signed in to: `oauthAccount.accountUuid` in Claude Code's
-    ~/.claude.json ($CLAUDE_CONFIG_DIR/.claude.json when set). An id only, never a name or email. None when
-    unknown, and then no pack is treated as another account's."""
-    base = os.environ.get("CLAUDE_CONFIG_DIR")
-    p = Path(base).expanduser() / ".claude.json" if base else Path.home() / ".claude.json"
-    try:
-        return (json.loads(p.read_text()).get("oauthAccount") or {}).get("accountUuid") or None
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, AttributeError) as e:
-        print(f"decision-pack: could not read the claude.ai account from {p} ({e}); account checks are off", file=sys.stderr)
-        return None
-
-
 def memory_dir():
     """Folder of markdown notes `check` searches; None when unset."""
     return opt_path("DP_MEMORY_DIR", "memory_dir")
@@ -171,11 +158,7 @@ def read_json(p, default=None):
 
 
 def write_json(p, data):
-    p = Path(p)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
-    tmp.replace(p)
+    store.write_json_atomic(p, data)
 
 
 def load_pack(project):
@@ -185,8 +168,15 @@ def load_pack(project):
     return pack
 
 
-def save_pack(pack):
-    write_json(pack_path(pack["project"]), pack)
+def save_pack(pack, notify=True):
+    """Every pack.json write goes through here: atomic, under the pack's lock (the daemon takes it too). A pack on
+    the local server then pokes the daemon, so open pages update at once instead of on its next 1 s check."""
+    pdir = pack_dir(pack["project"])
+    with store.pack_lock(pdir):
+        write_json(pdir / "pack.json", pack)
+    if notify and pack.get("local"):
+        import daemon_ctl
+        daemon_ctl.notify_changed(pack["project"])
 
 
 def read_log():
@@ -536,14 +526,20 @@ BANNED_NOTE = re.compile(r"(\bPR\b|#\d+|\bv\d+\b|\b[A-Z]{2,}-\d+\b|\b\w+\.(py|ts
 UPDATE_TEXT = re.compile(r"(?i)(\bupdate:|\bwas/now\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.? \d{1,2} update\b)")
 TWO_ASKS = re.compile(r"(?i)\b(and|then)\b\s+(turn|add|ship|merge|create|rerun|run|fix|start|make|switch|send|delete|remove)\b")
 TEXT_FIELDS = ("title", "bluf", "cost_of_wait", "impact", "unknowns")
+LOCAL_URL_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost):478\d\d/")
 
 
 def lint(pack):
     errors, warns = list(schema.validate(pack)), []
     project = pack.get("project", "")
-    raw = json.dumps(pack)
-    if re.search(r"(localhost|127\.0\.0\.1)", raw):
-        errors.append("pack.json holds a localhost URL")
+    # The local server's own URL lives in local.url (and an old share in legacy_artifact_url). Anywhere else, a
+    # localhost URL would break the rare shared export, so card text must not carry one.
+    scan = {k: v for k, v in pack.items() if k not in ("local", "legacy_artifact_url")}
+    if re.search(r"(localhost|127\.0\.0\.1)", json.dumps(scan)):
+        errors.append("pack.json holds a localhost URL in card text (only local.url may)")
+    for k, v in (("local.url", (pack.get("local") or {}).get("url")), ("legacy_artifact_url", pack.get("legacy_artifact_url"))):
+        if isinstance(v, str) and re.search(r"(localhost|127\.0\.0\.1)", v) and not LOCAL_URL_RE.match(v):
+            errors.append(f"{k} holds a localhost URL that is not the decision-pack server ({v})")
     for d in pack.get("decisions") or []:
         if not isinstance(d, dict):
             continue
@@ -786,7 +782,9 @@ def record(project, did, choice_key=None, kind="pick", source="page", words="", 
         # A default is not an answer from the user. Leaving synced_answer_at alone means any page answer they
         # gave before the default still reads as new, on the page and in sync_plan, and wins.
         d["synced_answer_at"] = answered_at
-    mirrors["page"] = False
+    # On the local server the pack.json write below is the page update (the daemon pushes it within a second), so
+    # the page mirror is done with it. Only an artifact export still needs a separate page write.
+    mirrors["page"] = bool(pack.get("local"))
     save_pack(pack)
     upd = page_update_file(pack, d)
     return {"row": row, "status": d["status"], "page_update": str(upd), "stale": stale}
@@ -861,14 +859,18 @@ def due(pack, now=None, use_tw=True, responses=None, apply=True):
 
 # ---------- seed ----------
 
-def public_shot(s):
+def public_shot(s, served=False):
+    """A shot as the page reads it. served=True (the local daemon): always the pack's own file under shots/, never
+    an artifact asset_url, which may belong to an account this machine is no longer signed in to."""
     out = {k: s.get(k) for k in ("role", "width", "kind", "px")}
-    out["src"] = s.get("asset_url") or ("shots/" + os.path.basename(s.get("path") or ""))
+    url = None if served else s.get("asset_url")
+    out["src"] = url or ("shots/" + os.path.basename(s.get("path") or ""))
     out["callouts"] = []
     for c in s.get("callouts") or []:
         cc = {"n": c["n"], "box": c["box"], "note": c["note"]}
-        if c.get("crop_path") or c.get("crop_url"):
-            cc["crop_src"] = c.get("crop_url") or ("shots/crops/" + os.path.basename(c.get("crop_path")))
+        curl = None if served else c.get("crop_url")
+        if c.get("crop_path") or curl:
+            cc["crop_src"] = curl or ("shots/crops/" + os.path.basename(c.get("crop_path") or ""))
         out["callouts"].append(cc)
     return out
 
@@ -883,7 +885,7 @@ def legacy_context(d):
             and not d.get("context") and not d.get("context_md"))
 
 
-def public_decision(d):
+def public_decision(d, served=False):
     keep = ("id", "order", "version", "title", "bluf", "door", "gate", "default_key", "default_at", "default_at_local",
             "cost_of_wait", "impact", "unknowns", "details_md", "details_summary", "no_visual_reason", "context",
             "context_md", "status", "outcome", "synced_answer_at")
@@ -892,9 +894,9 @@ def public_decision(d):
         # Older packs wrote the whole brief into no_visual_reason; show it as the card's context instead.
         out["context_md"] = d["no_visual_reason"]
         out["no_visual_reason"] = None
-    out["shots"] = [public_shot(s) for s in d.get("shots") or []]
+    out["shots"] = [public_shot(s, served) for s in d.get("shots") or []]
     out["options"] = [{"key": o["key"], "button": o["button"], "result": o["result"], "undo": o["undo"],
-                       "recommended": bool(o.get("recommended")), "shots": [public_shot(s) for s in o.get("shots") or []]}
+                       "recommended": bool(o.get("recommended")), "shots": [public_shot(s, served) for s in o.get("shots") or []]}
                       for o in d.get("options") or []]
     hc = d.get("history_check") or {}
     out["history_check"] = {"result": hc.get("result"), "quote": hc.get("quote"), "quote_date_local": hc.get("quote_date_local"),
@@ -904,10 +906,10 @@ def public_decision(d):
     return out
 
 
-def public_meta(pack):
+def public_meta(pack, served=False):
     return {"project": pack["project"], "title": pack["title"], "template_version": pack.get("template_version"),
             "done_without_asking": pack.get("done_without_asking") or [],
-            "fyi": [{"title": f["title"], "shot": public_shot(f["shot"])} for f in pack.get("fyi") or []],
+            "fyi": [{"title": f["title"], "shot": public_shot(f["shot"], served)} for f in pack.get("fyi") or []],
             "timezone": zone_name(), "updated_at": iso(now_utc())}
 
 
@@ -1056,13 +1058,109 @@ def is_open(d):
     return d.get("status") in ("open", "needs_material")
 
 
-def is_unclosed(d):
-    """Decided, but a mirror (log, Todo Watch, page) is still to do."""
+def mirror_keys(local=False):
+    """The mirrors a decided card needs. On the local server the page shows pack.json itself, so it has no page mirror."""
+    return ("log", "todo_watch") if local else ("log", "todo_watch", "page")
+
+
+def is_unclosed(d, local=False):
+    """Decided, but a mirror (log, Todo Watch, and the page outside the local server) is still to do."""
     return d.get("status") in ("decided", "defaulted") and \
-        not all((d.get("mirrors") or {}).get(k) for k in ("log", "todo_watch", "page"))
+        not all((d.get("mirrors") or {}).get(k) for k in mirror_keys(local))
 
 
-# ---------- poll (fallback when Send to Claude cannot wake this session) ----------
+# ---------- local server ----------
+
+def daemon_port():
+    import daemon_ctl
+    return (daemon_ctl.read_daemon() or {}).get("port") or daemon_ctl.DEFAULT_PORT
+
+
+def local_url(project, port=None):
+    from urllib.parse import quote
+    return f"http://127.0.0.1:{port or daemon_port()}/p/{quote(project)}/"
+
+
+def store_responses(project):
+    """The page's answers for one pack, from <pack>/store/responses, normalized like an ArtifactData dump."""
+    return normalize_responses_list(store.list_responses(pack_dir(project)))
+
+
+def unsynced_responses(pack):
+    return sync_plan(pack, store_responses(pack["project"]))
+
+
+def daemon_off():
+    """Tests (and scripted runs that want no background process) set DP_NO_DAEMON=1."""
+    return bool(os.environ.get("DP_NO_DAEMON"))
+
+
+def register_local(pack):
+    home = pack_dir(pack["project"]).parent
+    with store.file_lock(registry_path(home).with_suffix(".lock")):
+        reg = read_json(registry_path(home), {}) or {}
+        e = dict(reg.get(pack["project"]) or {})
+        e.update(local_url=(pack.get("local") or {}).get("url"), owner_session=(pack.get("local") or {}).get("owner_session"),
+                 template_version=TEMPLATE_VERSION)
+        if pack.get("shared_url"):
+            e["shared_url"] = pack["shared_url"]
+        reg[pack["project"]] = e
+        write_json(registry_path(home), reg)
+
+
+def publish_local(pack, session=None, cwd=None, ensure=True):
+    """Put a pack on the local server: the `local` block, the registry entry and (ensure=True) a running daemon.
+    Idempotent: a re-publish keeps served_since and the recorded cwd."""
+    import daemon_ctl
+    d = daemon_ctl.ensure(quiet=True) if (ensure and not daemon_off()) else daemon_ctl.read_daemon()
+    port = (d or {}).get("port") or daemon_ctl.DEFAULT_PORT
+    loc = dict(pack.get("local") or {})
+    loc["url"] = local_url(pack["project"], port)
+    loc["cwd"] = cwd or loc.get("cwd") or os.getcwd()
+    sid = session or daemon_ctl.session_id()
+    if sid:
+        loc["owner_session"] = sid
+    loc.setdefault("owner_session", None)
+    loc.setdefault("served_since", iso(now_utc()))
+    pack["local"] = loc
+    if pack.get("artifact_url") and not pack.get("legacy_artifact_url"):
+        pack["legacy_artifact_url"] = pack.pop("artifact_url")
+    save_pack(pack)
+    register_local(pack)
+    return loc["url"], d
+
+
+def live_sessions():
+    """Sessions the daemon hears from now (monitor connected, or the mod checked in within 90 s)."""
+    import daemon_ctl
+    h = daemon_ctl.health() if not daemon_off() else None
+    return {r["session"] for r in (h or {}).get("receivers") or []}
+
+
+def adopt(session, cwd):
+    """A session starting in a pack's cwd takes the packs whose owner session is gone (open cards only)."""
+    if not session:
+        return []
+    live = live_sessions()
+    here = os.path.realpath(cwd or os.getcwd())
+    out = []
+    for _, pk in homed_packs():
+        loc = pk.get("local") or {}
+        if not loc or not any(is_open(d) for d in pk.get("decisions") or []):
+            continue
+        if os.path.realpath(loc.get("cwd") or "/nonexistent") != here:
+            continue
+        if loc.get("owner_session") in (session,) or loc.get("owner_session") in live:
+            continue
+        pk = load_pack(pk["project"])
+        pk["local"]["owner_session"] = session
+        save_pack(pk)
+        register_local(pk)
+        out.append(pk["project"])
+    return out
+
+
+# ---------- artifact export: the old poll cron, kept for a shared copy ----------
 
 POLL_CRON = "*/2 * * * *"
 
@@ -1072,59 +1170,6 @@ def slug_of(url):
     return m.group(1) if m else None
 
 
-RECENT = dt.timedelta(days=7)    # a decided card stays watched this long: the page lets the user change it
-LOOK_BACK = dt.timedelta(minutes=10)  # answers that reach the db late, or from a device with a skewed clock
-
-
-def account_key(me):
-    return me or "unknown"
-
-
-def pack_state(home, pk, reg, me):
-    """One registered pack, as poll and the SessionStart hook see it. `watch` is true for a pack this account
-    can read with a card that can still get an answer: open, or decided in the last 7 days (the page lets the
-    user change it). `since` is the cron's query floor: the oldest last-synced answer among those cards, less
-    LOOK_BACK, or None (read all) while one of them has never synced. `poll --new` drops what is already synced."""
-    url = pk.get("artifact_url") or (reg.get(pk["project"]) or {}).get("artifact_url")
-    ds = decisions(pk)
-    now = now_utc()
-    open_ids = [d["id"] for d in ds if is_open(d)]
-    recent = [d for d in ds if d.get("status") in ("decided", "defaulted") and
-              (d.get("outcome") or {}).get("decided_at") and now - parse_iso(d["outcome"]["decided_at"]) < RECENT]
-    watched = [d for d in ds if d["id"] in open_ids] + recent
-    all_synced = [d["synced_answer_at"] for d in ds if d.get("synced_answer_at")]
-    synced = [parse_iso(d["synced_answer_at"]) for d in watched if d.get("synced_answer_at")]
-    since = iso(min(synced) - LOOK_BACK) if synced and len(synced) == len(watched) else None
-    acct = pk.get("account")
-    unreadable = account_key(me) in (pk.get("unreadable_from") or [])
-    other = bool(me and acct and acct != me)
-    return {"project": pk["project"], "home": str(home), "url": url, "slug": slug_of(url), "account": acct,
-            "last_answer_at": max(all_synced, key=parse_iso) if all_synced else None, "since": since, "open": open_ids,
-            "unclosed": [d["id"] for d in ds if is_unclosed(d)], "other_account": other, "unreadable": unreadable,
-            "watch": bool(url and watched and not other and not unreadable)}
-
-
-def registered(me, bad=None):
-    """[(pack, state)] for every published pack in every home; each home's registry is read once."""
-    regs, out = {}, []
-    for home, pk in homed_packs(bad):
-        if home not in regs:
-            try:
-                regs[home] = read_json(registry_path(home), {}) or {}
-            except ValueError as e:
-                regs[home] = {}
-                if bad is not None:
-                    bad.append(f"{registry_path(home)}: {e}")
-        st = pack_state(home, pk, regs[home], me)
-        if st["url"]:
-            out.append((pk, st))
-    return out
-
-
-UNREADABLE = "unreadable from this account: switch back or share"
-UNREADABLE_MARKED = "could not be read from this account: share it, then run decision-pack register {project} {url} to watch it again"
-
-
 def poll_setup_line():
     return (f"Create or update the one decision-pack poll cron (CronCreate cron='{POLL_CRON}' recurring, prompt = "
             "the output of `decision-pack poll --cron-prompt`; one per session, it covers every pack).")
@@ -1132,33 +1177,24 @@ def poll_setup_line():
 
 def cron_prompt():
     dp_bin = PLUGIN / "bin" / "decision-pack"
-    return (f"decision-pack poll. Run `{dp_bin} poll --json`. If it fails or its output is not JSON, tell the user in one "
-            "line with the error and keep this cron. If `watch` is [], delete this cron (CronDelete) and end the turn with "
-            "no text. For each pack in `watch`, run db_query (mcp__claude-artifacts__db_query, or ArtifactData query) with "
-            "slug=<slug>, collection=responses, orderBy {field: answered_at, direction: asc}, limit 100, and where "
-            "[{field: answered_at, op: >, value: <since>}] (no where when since is null). For each query with documents, "
-            f"run `{dp_bin} poll --new <project> '<JSON list of {{decision_id, answered_at}} from those documents>'`. "
-            "If every query returned 0 documents or every --new printed `[]`, end the turn with no text at all. When --new "
-            f"lists answers, run `{dp_bin} sync-plan <project>` and do its steps for that pack, then tell the user in "
-            f"one line. If a query fails with not found or forbidden, run `{dp_bin} poll --unreadable <project>` and say "
-            "nothing. Any other failure: tell the user in one line and keep this cron.")
+    return (f"decision-pack poll. The decision-pack monitor now delivers answers to this session, so CronDelete this job. "
+            f"Until it is deleted: run `{dp_bin} poll --local`. If it prints nothing, end the turn with no text at all. "
+            f"For each line it prints, run `{dp_bin} sync <project> --apply`, act on the answers, and tell the user in "
+            "one line. If the command fails, tell the user in one line with the error.")
 
 
-def poll_text(me, rows):
-    live = [r for r in rows if r["watch"]]
-    other = [r for r in rows if r["other_account"] or r["unreadable"]]
-    closed = [r for r in rows if not r["watch"] and r not in other]
-    out = [f"decision-pack poll · account {me or 'unknown'} · {len(live)} to watch"]
-    for r in live:
-        when = f"{r['last_answer_at']} ({fmt_local(r['last_answer_at'])})" if r["last_answer_at"] else "none"
-        out.append(f"watch {r['project']} slug={r['slug']} account={r['account'] or 'unknown'} "
-                   f"last_answer_at={when} open={','.join(r['open']) or '-'} home={r['home']}")
-    for r in other:
-        why = UNREADABLE if r["other_account"] else UNREADABLE_MARKED.format(**r)
-        out.append(f"skip  {r['project']} slug={r['slug']} account={r['account'] or 'unknown'}: {why}")
-    if closed:
-        out.append(f"closed ({len(closed)}): " + ", ".join(r["project"] for r in closed))
-    return "\n".join(out)
+def local_rows(bad=None):
+    """Every pack, as poll and the SessionStart hook see it on the local server: open cards, unsynced answers in the
+    store (newer than the card's synced_answer_at), and whether it is worth watching."""
+    rows = []
+    for home, pk in homed_packs(bad):
+        ds = decisions(pk)
+        new = [r["decision_id"] for r in unsynced_responses(pk)] if pk.get("local") else []
+        open_ids = [d["id"] for d in ds if is_open(d)]
+        rows.append({"project": pk["project"], "home": str(home), "url": local_url(pk["project"]) if pk.get("local") else None,
+                     "open": open_ids, "unsynced": new, "unclosed": [d["id"] for d in ds if is_unclosed(d, bool(pk.get("local")))],
+                     "local": bool(pk.get("local")), "watch": bool(pk.get("local") and (open_ids or new))})
+    return rows
 
 
 def status_summary():
@@ -1178,7 +1214,7 @@ def status_summary():
                     stuck.append(d["id"])
             elif d.get("status") in ("decided", "defaulted"):
                 n_dec += 1
-                not_closed += is_unclosed(d)
+                not_closed += is_unclosed(d, bool(pk.get("local")))
     bits = [f"{n_open} open"]
     if next_due:
         bits.append(f"next due {clock(_local(next_due))}")
@@ -1235,10 +1271,18 @@ def sync_plan(pack, responses):
     return new
 
 
+def response_source(r):
+    """The log source for a stored response: rebuilt-from-the-log responses keep the source of their log row."""
+    src = r.get("source") or "page"
+    if src == "log":
+        src = r.get("log_source") or "page"
+    return src if src in USER_SOURCES else "page"
+
+
 def apply_response(project, r, use_tw=True):
     kind = r.get("kind") or "pick"
     d = find(load_pack(project), r["decision_id"])
-    return record(project, r["decision_id"], r.get("choice_key"), kind=kind, source=r.get("source") or "page",
+    return record(project, r["decision_id"], r.get("choice_key"), kind=kind, source=response_source(r),
                   words=r.get("note") or r.get("choice_label") or "", regions=r.get("regions"),
                   asset_ids=r.get("asset_ids"), answered_at=r.get("answered_at"),
                   decision_version=r.get("decision_version"), use_tw=use_tw,
@@ -1422,7 +1466,7 @@ def cmd_init(a):
     if p.exists():
         die(f"{p} already exists")
     (pack_dir(a.project) / "shots").mkdir(parents=True, exist_ok=True)
-    save_pack({"project": a.project, "title": a.title, "template_version": TEMPLATE_VERSION, "artifact_url": None,
+    save_pack({"project": a.project, "title": a.title, "template_version": TEMPLATE_VERSION,
                "owner_session": None, "done_without_asking": [], "fyi": [], "decisions": []})
     print(p)
 
@@ -1581,6 +1625,9 @@ def cmd_lint(a):
 
 
 def cmd_render(a):
+    if not getattr(a, "export", False):
+        print("decision-pack: render is for the rare shared copy now; use `decision-pack export-artifact "
+              f"{a.project}` (the local page needs no render: `decision-pack publish {a.project}`)", file=sys.stderr)
     pack = load_pack(a.project)
     res, errs, warns = render(pack)
     for w in warns:
@@ -1598,6 +1645,13 @@ def cmd_render(a):
                       "capabilities": CAPABILITIES}, indent=1))
 
 
+def cmd_export_artifact(a):
+    """The rare public share: the old Artifact render + seed + capabilities. Answers come back with
+    `poll --new <project> <dump.json>` (references/artifact-export.md)."""
+    a.export = True
+    cmd_render(a)
+
+
 CAPABILITIES = {"db": {"rules": [{"path": "meta", "read": "view", "write": "admin"},
                                  {"path": "decisions", "read": "view", "write": "admin"},
                                  {"path": "responses", "read": "view", "write": "owner"}]},
@@ -1605,6 +1659,7 @@ CAPABILITIES = {"db": {"rules": [{"path": "meta", "read": "view", "write": "admi
 
 
 def cmd_seed(a):
+    print("decision-pack: seed is only for an artifact export (decision-pack export-artifact)", file=sys.stderr)
     pack = load_pack(a.project)
     errs, _ = lint(pack)
     if errs and not a.force:
@@ -1650,8 +1705,11 @@ def cmd_record(a):
                  asset_ids=a.asset_ids.split(",") if a.asset_ids else None, answered_at=a.answered_at,
                  standing=a.standing, decision_version=a.decision_version, use_tw=not a.no_tw)
     print(json.dumps(res, indent=1, ensure_ascii=False))
-    print(f"next: ArtifactData update collection=decisions doc_id={a.id} file_path={res['page_update']} "
-          f"if_version=<fresh get>, then: decision-pack mirrored {a.project} {a.id} page", file=sys.stderr)
+    if load_pack(a.project).get("local"):
+        print("the local page updates by itself (no page step)", file=sys.stderr)
+    else:
+        print(f"next: ArtifactData update collection=decisions doc_id={a.id} file_path={res['page_update']} "
+              f"if_version=<fresh get>, then: decision-pack mirrored {a.project} {a.id} page", file=sys.stderr)
 
 
 def cmd_mirrored(a):
@@ -1659,30 +1717,39 @@ def cmd_mirrored(a):
     d = find(pack, a.id)
     d.setdefault("mirrors", {})[a.what] = True
     save_pack(pack)
-    print(f"{a.id}: mirrors.{a.what} = true")
+    if a.what == "page" and pack.get("local"):
+        print(f"{a.id}: nothing to do on the local server (the pack.json write is the page update)")
+    else:
+        print(f"{a.id}: mirrors.{a.what} = true")
 
 
 def cmd_outcome(a):
     pack = load_pack(a.project)
     d = find(pack, a.id)
     d["outcome"] = dict(d.get("outcome") or {}, result=a.text)
-    d.setdefault("mirrors", {})["page"] = False
+    d.setdefault("mirrors", {})["page"] = bool(pack.get("local"))
     save_pack(pack)
     print(page_update_file(pack, d))
 
 
 def cmd_due(a):
-    """Without --responses this only reports: a default must never apply before the page is read."""
+    """With --responses, or on a pack on the local server (its store is the page), this records the user's answers
+    first and then applies past-due defaults. Otherwise it only reports: a default never applies unread."""
     if a.responses and not a.project:
         die("--responses needs a project")
     packs = [load_pack(a.project)] if a.project else all_packs()
-    out = []
+    out, unread = [], False
     for pk in packs:
-        r = due(pk, use_tw=not a.no_tw, responses=normalize_responses(a.responses) if a.responses else None)
+        if a.responses:
+            resp = normalize_responses(a.responses)
+        elif pk.get("local"):
+            resp = store_responses(pk["project"])
+        else:
+            resp, unread = None, True
+        r = due(pk, use_tw=not a.no_tw, responses=resp)
         out += r["lines"]
-    if not a.responses and out:
-        out.append("Run sync first: decision-pack sync-plan <project> prints the read step; "
-                   "sync-plan --apply records their answers, then applies defaults.")
+    if unread and out:
+        out.append("Run sync first: decision-pack sync <project> --apply records their answers, then applies defaults.")
     print("\n".join(out) or "nothing due")
 
 
@@ -1691,49 +1758,64 @@ def cmd_status(a):
     if a.line:
         print(s["line"])
         return
+    import daemon_ctl
+    d = daemon_ctl.read_daemon()
+    h = daemon_ctl.health(d)
     print(s["line"])
+    if h:
+        q = h.get("queue") or {}
+        print(f"daemon: running on http://127.0.0.1:{h['port']}/ (v{h['version']}, pid {h['pid']}) · "
+              f"{q.get('pending', 0)} queued, {q.get('claimed', 0)} out · {len(h.get('receivers') or [])} session(s) listening")
+    else:
+        print(f"daemon: not running (start it: decision-pack ensure; log: {store.state_path('daemon.log')})")
+    queued = {}
+    try:
+        for m in store.Queue().pending():
+            queued[m["project"]] = queued.get(m["project"], 0) + 1
+    except Exception:
+        pass
     for pk in all_packs():
         ds = decisions(pk)
         o = sum(1 for d in ds if is_open(d))
-        print(f"- {pk['project']}: {o} open, {len(ds) - o} closed · {pk.get('artifact_url') or 'not published'}")
+        where = local_url(pk["project"]) if pk.get("local") else "not on the local server (decision-pack migrate)"
+        q = f" · {queued[pk['project']]} queued" if queued.get(pk["project"]) else ""
+        print(f"- {pk['project']}: {o} open, {len(ds) - o} closed · {where}{q}")
         for d in ds:
             m = d.get("mirrors") or {}
-            if d.get("status") in ("decided", "defaulted") and not (m.get("log") and m.get("todo_watch") and m.get("page")):
-                miss = [k for k in ("log", "todo_watch", "page") if not m.get(k)]
+            if is_unclosed(d, bool(pk.get("local"))):
+                miss = [k for k in mirror_keys(bool(pk.get("local"))) if not m.get(k)]
                 print(f"    {d['id']} not closed: {', '.join(miss)}")
 
 
 def cmd_sync_plan(a):
     pack = load_pack(a.project)
-    url = pack.get("artifact_url") or "<pack url>"
     if not a.responses:
-        print("\n".join([
-            f"0. ArtifactComments watch url={url}. Read the result. If auto-replies are NOT armed (any session that did not"
-            f" publish this pack), republish the page so Send to Claude wakes this session: Artifact publish"
-            f" file_path={pack_dir(a.project) / 'site' / 'index.html'} url={url} (no capabilities field: that keeps them)."
-            " If that is not possible, ask the user in one line to paste the pack link. Never claim a watch the result did not confirm."
-            " Still not armed (for example wake not_armed, reason no_address, from the claude-artifacts MCP, which wakes only"
-            " cloud sessions): " + poll_setup_line(),
-            f"1. ArtifactData query url={url} collection=responses query={{order_by:{{field:answered_at,direction:asc}},limit:1000}} out_dir={outbox(a.project)}/read",
-            f"2. decision-pack sync-plan {a.project} --responses {outbox(a.project)}/read/responses --apply"
-            "  (records their answers first, then applies any past-due default; never run due on its own)",
-            f"3. ArtifactComments read url={url}  (threads anchored '<ID>:' map to that card; reply and resolve only threads sent to Claude)",
-            f"4. For each asset id in a response: Artifact read url={url} path=<asset id>, then Read the image",
-            "5. For each page_update file printed: ArtifactData get decisions/<id>, then update with if_version,"
-            f" then decision-pack mirrored {a.project} <id> page"]))
+        steps = []
+        if not pack.get("local"):
+            steps.append(f"0. decision-pack migrate {a.project}  (puts the pack on the local server; its old page is gone)")
+        steps += [
+            f"1. decision-pack sync {a.project}  (what is new on the page; the monitor line names the same pack)",
+            f"2. decision-pack sync {a.project} --apply  (records their answers first, then applies any past-due default;"
+            " never run due on its own)",
+            f"3. For each recorded answer, act on it. record already wrote the log, the ledger rule and the Todo Watch"
+            f" close; check `decision-pack status` for any card still not closed. Uploaded images are under"
+            f" {pack_dir(a.project) / 'store' / 'assets'}: Read them."]
+        print("\n".join(steps))
         return
     new = sync_plan(pack, normalize_responses(a.responses))
     if not a.apply:
         print(json.dumps(new, indent=1, ensure_ascii=False))
         return
-    out = []
-    for r in new:
-        out.append(apply_response(a.project, r, use_tw=not a.no_tw))
+    print(json.dumps(apply_new(a.project, new, use_tw=not a.no_tw), indent=1, ensure_ascii=False))
+
+
+def apply_new(project, new, use_tw=True):
+    out = [apply_response(project, r, use_tw=use_tw) for r in new]
     # The user's answers are recorded above, so defaults apply only to cards still open after them.
-    d = due(load_pack(a.project), use_tw=not a.no_tw, responses=[])
-    print(json.dumps({"recorded": [{"id": x["row"]["id"], "choice": x["row"]["choice_key"], "kind": x["row"]["kind"],
-                                    "stale": x["stale"], "page_update": x["page_update"]} for x in out],
-                      "defaults": d["lines"]}, indent=1, ensure_ascii=False))
+    d = due(load_pack(project), use_tw=use_tw, responses=[])
+    return {"recorded": [{"id": x["row"]["id"], "choice": x["row"]["choice_key"], "kind": x["row"]["kind"],
+                          "words": x["row"]["words"], "stale": x["stale"], "status": x["status"]} for x in out],
+            "defaults": d["lines"]}
 
 
 def cmd_tw_link(a):
@@ -1744,7 +1826,7 @@ def cmd_tw_link(a):
         save_pack(pack)
         print(f"{a.set}: todo_watch = {d['todo_watch']}")
         return
-    url = pack.get("artifact_url") or "<pack url>"
+    url = local_url(a.project)
     open_ds = [d for d in decisions(pack) if d.get("status") in ("open", "needs_material")]
     print(f"Parent: TaskCreate subject='Decide: {pack['title']} ({len(open_ds)})'")
     for d in open_ds:
@@ -1762,58 +1844,58 @@ def cmd_local(a):
 
 
 def cmd_register(a):
+    """With no URL: the local register step of publish (no lint). A URL (positional, as before, or --artifact)
+    is a shared export's address, kept as shared_url. --wake and --account are accepted and ignored."""
     pack = load_pack(a.project)
-    home = pack_dir(a.project).parent
-    reg = read_json(registry_path(home), {}) or {}
-    same_page = pack.get("artifact_url") == a.url
-    pack["artifact_url"] = a.url
-    if a.session:
-        pack["owner_session"] = a.session
-    # The publishing account belongs to the page: a new URL is a new page, published by whoever is signed in now.
-    pack["account"] = a.account or (pack.get("account") if same_page else None) or current_account()
-    pack.pop("unreadable_from", None)  # registering again is how access is re-checked
-    save_pack(pack)
-    reg[a.project] = {"artifact_url": a.url, "owner_session": pack.get("owner_session"), "template_version": TEMPLATE_VERSION}
-    write_json(registry_path(home), reg)
-    print(f"{a.project} -> {a.url} · account {pack['account'] or 'unknown'}")
-    if a.wake != "armed":
-        print("Wake not armed: Send to Claude will not wake this session. " + poll_setup_line())
+    shared = a.artifact or a.url
+    if shared:
+        pack["shared_url"] = shared
+    publish_local(pack, a.session, ensure=False)
+    print(f"{a.project} -> {local_url(a.project)}" + (f" · shared copy {shared}" if shared else ""))
 
 
 def cmd_poll(a):
     if a.cron_prompt:
         print(cron_prompt())
         return
-    me = current_account()
     if a.unreadable:
-        pack = load_pack(a.unreadable)
-        marks = pack.setdefault("unreadable_from", [])
-        if account_key(me) not in marks:
-            marks.append(account_key(me))
-            save_pack(pack)
-        print(f"{a.unreadable}: unreadable from account {account_key(me)}; poll skips it until "
-              f"decision-pack register {a.unreadable} <url>")
+        print(f"{a.unreadable}: nothing to mark. Packs live on the local server now and every account can read them.")
         return
     if a.new:
-        project, docs = a.new
-        try:
-            seen = json.loads(docs)
-        except ValueError as e:
-            die(f"--new needs a JSON list of {{decision_id, answered_at}}: {e}")
-        if isinstance(seen, dict):  # a whole query result
-            seen = seen.get("documents") or seen.get("docs") or seen.get("results") or [seen]
+        project, docs = a.new[0], (a.new[1] if len(a.new) > 1 else None)
+        if docs is None:
+            seen = store_responses(project)
+        else:
+            try:
+                seen = json.loads(docs)
+            except ValueError as e:
+                die(f"--new needs a JSON list of {{decision_id, answered_at}}: {e}")
+            if isinstance(seen, dict):  # a whole query result
+                seen = seen.get("documents") or seen.get("docs") or seen.get("results") or [seen]
+            seen = normalize_responses_list(seen)
         print(json.dumps([{"decision_id": r.get("decision_id"), "answered_at": r.get("answered_at")}
-                          for r in sync_plan(load_pack(project), normalize_responses_list(seen))]))
+                          for r in sync_plan(load_pack(project), seen)]))
         return
     bad = []
-    rows = [st for _, st in registered(me, bad)]
-    if a.json:  # what the cron run needs, compact: it is read every 2 minutes
-        out = {"account": me, "watch": [{k: r[k] for k in ("project", "slug", "since")} for r in rows if r["watch"]]}
+    rows = local_rows(bad)
+    if a.local:
+        for r in rows:
+            if r["unsynced"]:
+                print(f"{r['project']}: {len(r['unsynced'])} new answer{'s' if len(r['unsynced']) != 1 else ''} "
+                      f"({', '.join(r['unsynced'])}) — run: decision-pack sync {r['project']} --apply")
+        return
+    if a.json:
+        out = {"watch": [{"project": r["project"], "url": r["url"], "unsynced": len(r["unsynced"])}
+                         for r in rows if r["watch"]]}
         if bad:
             out["errors"] = bad
         print(json.dumps(out))
-    else:
-        print(poll_text(me, rows) + "".join(f"\nunreadable file: {b}" for b in bad))
+        return
+    live = [r for r in rows if r["watch"]]
+    out = [f"decision-pack poll · {len(live)} with open cards or new answers"]
+    for r in live:
+        out.append(f"{r['project']}: {len(r['open'])} open · {len(r['unsynced'])} new answer(s) · {r['url'] or 'not migrated'}")
+    print("\n".join(out) + "".join(f"\nunreadable file: {b}" for b in bad))
 
 
 def cmd_sent(a):
@@ -1830,7 +1912,7 @@ def cmd_sent(a):
 
 ASK_RE = re.compile(r"(?i)\b(want me to|should i|shall i|do you want|would you like|which (one|do you|would you)|"
                     r"your call|ok to|okay to|let me know (if|which|whether|what))\b")
-PACK_LINK_RE = re.compile(r"(claude\.ai/(code/)?artifact/|decision-pack|/decision-pack)")
+PACK_LINK_RE = re.compile(r"(claude\.ai/(code/)?artifact/|https?://(127\.0\.0\.1|localhost):478\d\d/p/|decision-pack|/decision-pack)")
 
 
 def last_assistant_text(hook_input):
@@ -1891,55 +1973,200 @@ def hook_stop(hook_input):
                       "end the turn again unchanged."}
 
 
-def hook_session_start():
-    """SessionStart hook: plain stdout goes into the model's context. Names each pack to read back,
-    past-due defaults (never applied here), packs another account owns (never polled), and the poll cron
-    to set up, since a session that did not publish a pack is not woken by Send to Claude."""
-    me, bad = current_account(), []
-    rows = registered(me, bad)
-    lines, other = [], []
-    for pk, st in rows:
-        if not (st["open"] or st["unclosed"]):
+def hook_session_start(hook_input=None):
+    """SessionStart hook: plain stdout goes into the model's context. It starts the daemon (in the background),
+    names each pack with open cards and its local page, the answers waiting in this cwd, and adopts the packs of
+    this cwd whose owner session is gone. Past-due defaults are only named here, never applied."""
+    import daemon_ctl
+    hook_input = hook_input or {}
+    sid = hook_input.get("session_id") or daemon_ctl.session_id()
+    cwd = os.path.realpath(hook_input.get("cwd") or os.getcwd())
+    if not daemon_off():
+        daemon_ctl.ensure_bg()
+    bad = []
+    adopted = adopt(sid, cwd) if sid else []
+    lines, waiting = [], []
+    for r in local_rows(bad):
+        if not (r["open"] or r["unclosed"] or r["unsynced"]):
             continue
-        if st["other_account"] or st["unreadable"]:
-            why = UNREADABLE if st["other_account"] else UNREADABLE_MARKED.format(**st)
-            other.append(f"- {st['project']} ({st['url']}): {why}")
-            continue
-        r = due(pk, responses=None)
-        bits = [f"{len(st['open'])} open"]
-        if r["past_due"]:
-            bits.append(f"past due: {', '.join(r['past_due'])}")
-        if r["stuck"]:
-            bits.append(f"one-way waiting 24 h+: {', '.join(r['stuck'])}")
-        if st["unclosed"]:
-            bits.append(f"not closed: {', '.join(st['unclosed'])}")
-        lines.append(f"- {st['project']} ({' · '.join(bits)}): run `decision-pack sync-plan {st['project']}` and do its steps.")
+        pk = load_pack(r["project"])
+        due_r = due(pk, responses=None)
+        bits = [f"{len(r['open'])} open"]
+        if r["unsynced"]:
+            bits.append(f"{len(r['unsynced'])} new answer{'s' if len(r['unsynced']) != 1 else ''}")
+        if due_r["past_due"]:
+            bits.append(f"past due: {', '.join(due_r['past_due'])}")
+        if due_r["stuck"]:
+            bits.append(f"one-way waiting 24 h+: {', '.join(due_r['stuck'])}")
+        if r["unclosed"]:
+            bits.append(f"not closed: {', '.join(r['unclosed'])}")
+        if r["local"]:
+            lines.append(f"- {r['project']} ({' · '.join(bits)}): {r['url']} · read back: `decision-pack sync {r['project']}`")
+            loc_cwd = (pk.get("local") or {}).get("cwd")
+            if r["unsynced"] and loc_cwd and os.path.realpath(loc_cwd) == cwd:
+                waiting.append(f"{len(r['unsynced'])} answer{'s' if len(r['unsynced']) != 1 else ''} waiting in {r['project']}")
+        else:
+            lines.append(f"- {r['project']} ({' · '.join(bits)}): not on the local server yet; "
+                         f"`decision-pack migrate {r['project']}`, then `decision-pack sync {r['project']}`")
     out = []
     if lines:
-        out.append("decision-pack: the user may have answered on these pages. Before any new ask, read them back. "
-                   "Defaults apply only inside sync-plan --apply, after their answers.\n" + "\n".join(lines))
-    if any(st["watch"] for _, st in rows):
-        out.append("Send to Claude wakes only a session with an armed watch, and a new session has none. " + poll_setup_line())
-    if other:
-        out.append("decision-pack: not polled from this claude.ai account:\n" + "\n".join(other))
+        out.append("decision-pack: decision pages on the local server. The monitor brings new answers to this session; "
+                   "read them back with `decision-pack sync <project> --apply` before any new ask. Defaults apply only "
+                   "inside sync --apply, after their answers.\n" + "\n".join(lines))
+    if waiting:
+        out.append("decision-pack: " + "; ".join(waiting) + ".")
+    if adopted:
+        out.append("decision-pack: this session now owns " + ", ".join(adopted) + " (their owner session is gone).")
+    note = store.state_path("cron-note-shown")
+    if lines and not note.exists():
+        out.append("decision-pack: an old decision-pack poll cron may exist from before the local server; "
+                   "CronDelete it (the monitor delivers answers now).")
+        try:
+            note.write_text(iso(now_utc()) + "\n")
+        except OSError:
+            pass
     if bad:
         out.append("decision-pack: skipped files that are not readable packs:\n" + "\n".join(f"- {b}" for b in bad))
     return "\n".join(out)
 
 
 def cmd_hook(a):
+    hook_input = {}
+    try:
+        if not sys.stdin.isatty():
+            hook_input = json.loads(sys.stdin.read() or "{}")
+    except (ValueError, OSError):
+        hook_input = {}
+    if not isinstance(hook_input, dict):
+        hook_input = {}
     if a.event == "session-start":
-        out = hook_session_start()
+        out = hook_session_start(hook_input)
         if out:
             print(out)
         return
-    try:
-        hook_input = json.loads(sys.stdin.read() or "{}")
-    except ValueError:
-        hook_input = {}
     res = hook_stop(hook_input)
     if res:
         print(json.dumps(res))
+
+
+# ---------- local server commands ----------
+
+def cmd_publish(a):
+    pack = load_pack(a.project)
+    errs, warns = lint(pack)
+    for w in warns:  # stderr: stdout is just the URL, for scripts
+        print("warning: " + w, file=sys.stderr)
+    if errs and not a.force:
+        for e in errs:
+            print("error: " + e, file=sys.stderr)
+        die("publish blocked by lint (--force publishes anyway)")
+    url, d = publish_local(pack, a.session, a.cwd)
+    print(url)
+    if not d and not daemon_off():
+        print(f"warning: the daemon is not running; see {store.state_path('daemon.log')}", file=sys.stderr)
+
+
+def cmd_url(a):
+    load_pack(a.project)
+    if a.cmd == "open" and not daemon_off():
+        import daemon_ctl
+        daemon_ctl.ensure(quiet=True)
+    url = local_url(a.project) + (f"#d-{a.id}" if getattr(a, "id", None) else "")
+    print(url)
+    if a.cmd == "open":
+        opener = "open" if sys.platform == "darwin" else "xdg-open"
+        try:
+            subprocess.run([opener, url], check=False, timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"could not open a browser ({e}); the URL is above", file=sys.stderr)
+
+
+def cmd_sync(a):
+    """Read the page's answers from the local store: print what is new, or with --apply record it (then defaults)."""
+    pack = load_pack(a.project)
+    new = sync_plan(pack, store_responses(a.project))
+    comments = store.list_comments(pack_dir(a.project))
+    if not a.apply:
+        print(json.dumps(new, indent=1, ensure_ascii=False))
+        if new:
+            print(f"next: decision-pack sync {a.project} --apply", file=sys.stderr)
+        return
+    res = apply_new(a.project, new, use_tw=not a.no_tw)
+    try:
+        q = store.Queue()
+        res["queue_cleared"] = q.mark_synced(a.project)
+        q.close()
+    except Exception as e:  # the answers are recorded; a stale queue row only wakes the session once more
+        res["queue_error"] = str(e)
+    if comments:
+        res["comments"] = comments[-10:]
+    assets = sorted(str(p) for p in (pack_dir(a.project) / "store" / "assets").glob("*") if p.is_file())
+    if assets and any(r.get("asset_ids") for r in new):
+        res["images"] = assets
+    print(json.dumps(res, indent=1, ensure_ascii=False))
+
+
+def cmd_ensure(a):
+    import daemon_ctl
+    d = daemon_ctl.ensure(quiet=a.quiet)
+    if not d:
+        sys.exit(1)
+    if not a.quiet:
+        print(f"http://127.0.0.1:{d['port']}/")
+
+
+def cmd_serve(a):
+    import dpd
+    sys.exit(dpd.serve())
+
+
+def cmd_monitor(a):
+    import daemon_ctl
+    sys.exit(daemon_ctl.monitor())
+
+
+def cmd_ctl(a):
+    import daemon_ctl
+    if a.what == "adopt":
+        print(json.dumps(adopt(a.session or daemon_ctl.session_id(), a.cwd or os.getcwd())))
+        return
+    d = daemon_ctl.ensure(quiet=True)
+    if not d:
+        die("decision-pack daemon is not running (decision-pack ensure)")
+    sid = a.session or daemon_ctl.session_id()
+    if a.what == "msg-claim":
+        out = daemon_ctl.request(d, "POST", "/internal/claim", {"session": sid, "cwd": a.cwd or os.getcwd(),
+                                                                 "min_age": a.min_age})
+    elif a.what == "msg-ack":
+        body = {"id": a.id, "session": sid, "via": a.via or "mod"}
+        if a.error:
+            body["error"] = a.error
+        out = daemon_ctl.request(d, "POST", "/internal/ack", body)
+    elif a.what == "msg-status":
+        out = daemon_ctl.request(d, "POST", "/internal/status", {"msg_id": a.id, "status": a.status or "answered"})
+    else:  # hello
+        out = daemon_ctl.request(d, "POST", "/internal/hello", {"session": sid, "cwd": a.cwd or os.getcwd(), "via": "mod"})
+    print(json.dumps(out))
+
+
+def cmd_migrate(a):
+    import migrate as mig
+    if not a.all and not a.projects:
+        die("name the packs to migrate, or pass --all")
+    reports = mig.migrate(a.projects if not a.all else None, dry_run=a.dry_run, cwd=a.cwd)
+    if not a.dry_run and not daemon_off():
+        import daemon_ctl
+        daemon_ctl.ensure(quiet=True)
+    if a.json:
+        print(json.dumps(reports, indent=1, ensure_ascii=False))
+    else:
+        print(mig.report_text(reports, a.dry_run))
+    if a.open and not a.dry_run:
+        for r in reports:
+            if r.get("ok") and (r["after"]["open"] or r["after"]["needs_material"]):
+                subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", r["url"]], check=False)
+    if any(not r.get("ok") for r in reports):
+        sys.exit(1)
 
 
 def main(argv=None):
@@ -1976,9 +2203,11 @@ def main(argv=None):
     p = sub.add_parser("viewed", help="mark a shot as Read by the session")
     p.add_argument("id"); p.add_argument("png"); p.add_argument("--project"); p.set_defaults(fn=cmd_viewed)
     p = sub.add_parser("lint"); p.add_argument("project"); p.set_defaults(fn=cmd_lint)
-    p = sub.add_parser("render", help="lint, copy the page, write files map and seed batches")
+    p = sub.add_parser("render", help="(artifact export only) lint, copy the page, write files map and seed batches")
     p.add_argument("project"); p.add_argument("--versions"); p.set_defaults(fn=cmd_render)
-    p = sub.add_parser("seed", help="write ArtifactData batch files")
+    p = sub.add_parser("export-artifact", help="the rare shared copy: claude.ai Artifact render + seed + capabilities")
+    p.add_argument("project"); p.add_argument("--versions"); p.set_defaults(fn=cmd_export_artifact)
+    p = sub.add_parser("seed", help="(artifact export only) write ArtifactData batch files")
     p.add_argument("project"); p.add_argument("--versions", help="JSON map {'meta/pack': N, 'decisions/LP-1': M}")
     p.add_argument("--only", nargs="*"); p.add_argument("--force", action="store_true")
     p.add_argument("--no-meta", action="store_true", help="leave meta/pack out (card-only re-seed)")
@@ -2000,30 +2229,55 @@ def main(argv=None):
     p.set_defaults(fn=cmd_mirrored)
     p = sub.add_parser("outcome"); p.add_argument("project"); p.add_argument("id"); p.add_argument("text")
     p.set_defaults(fn=cmd_outcome)
-    p = sub.add_parser("due", help="past-due defaults; applies only with --responses (a fresh page read)")
+    p = sub.add_parser("due", help="past-due defaults; applies after reading the page (the local store, or --responses)")
     p.add_argument("project", nargs="?"); p.add_argument("--no-tw", action="store_true")
     p.add_argument("--responses", help="responses dir or file from ArtifactData query (required to apply)")
     p.set_defaults(fn=cmd_due)
     p = sub.add_parser("status"); p.add_argument("--line", action="store_true"); p.set_defaults(fn=cmd_status)
-    p = sub.add_parser("sync-plan", help="the read-back steps; with --responses, what is new")
+    p = sub.add_parser("sync-plan", help="the read-back steps; with --responses (an artifact dump), what is new")
     p.add_argument("project"); p.add_argument("--responses"); p.add_argument("--apply", action="store_true")
     p.add_argument("--no-tw", action="store_true"); p.set_defaults(fn=cmd_sync_plan)
     p = sub.add_parser("tw-link", help="Todo Watch descriptions and commands; --set stores the ids")
     p.add_argument("project"); p.add_argument("--set"); p.add_argument("--task"); p.add_argument("--ledger")
     p.set_defaults(fn=cmd_tw_link)
     p = sub.add_parser("local", help="view-only local HTML copy"); p.add_argument("project"); p.set_defaults(fn=cmd_local)
-    p = sub.add_parser("register", help="record the published URL")
-    p.add_argument("project"); p.add_argument("url"); p.add_argument("--session")
-    p.add_argument("--account", help="claude.ai account id that published it (default: this machine's sign-in)")
-    p.add_argument("--wake", choices=["armed", "not_armed"],
-                   help="the wake state the publish or watch reported; anything but armed prints the poll cron step")
+    p = sub.add_parser("register", help="the register step of publish (local); a URL is a shared export's address")
+    p.add_argument("project"); p.add_argument("url", nargs="?"); p.add_argument("--artifact"); p.add_argument("--session")
+    p.add_argument("--account", help=argparse.SUPPRESS); p.add_argument("--wake", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_register)
-    p = sub.add_parser("poll", help="every registered pack in every home, for the fallback poll cron")
+    p = sub.add_parser("poll", help="packs with open cards or new answers in the local store")
     p.add_argument("--json", action="store_true"); p.add_argument("--cron-prompt", action="store_true")
-    p.add_argument("--unreadable", metavar="PROJECT", help="record that this account cannot read the pack")
-    p.add_argument("--new", nargs=2, metavar=("PROJECT", "JSON"),
-                   help="of these responses ([{decision_id, answered_at}]), print the ones not synced yet")
+    p.add_argument("--local", action="store_true", help="print new answers, or nothing")
+    p.add_argument("--unreadable", metavar="PROJECT", help=argparse.SUPPRESS)
+    p.add_argument("--new", nargs="+", metavar="PROJECT [JSON]",
+                   help="answers not synced yet: from the local store, or of this JSON list ([{decision_id, answered_at}])")
     p.set_defaults(fn=cmd_poll)
+    p = sub.add_parser("publish", help="lint, put the pack on the local server, print its URL")
+    p.add_argument("project"); p.add_argument("--session"); p.add_argument("--cwd"); p.add_argument("--force", action="store_true")
+    p.set_defaults(fn=cmd_publish)
+    for name in ("url", "open"):
+        p = sub.add_parser(name, help="print the pack's local URL" + (" and open it" if name == "open" else ""))
+        p.add_argument("project"); p.add_argument("id", nargs="?"); p.set_defaults(fn=cmd_url)
+    p = sub.add_parser("sync", help="the page's new answers from the local store; --apply records them")
+    p.add_argument("project"); p.add_argument("--apply", action="store_true"); p.add_argument("--no-tw", action="store_true")
+    p.set_defaults(fn=cmd_sync)
+    p = sub.add_parser("ensure", help="start the local daemon if it is not running")
+    p.add_argument("--quiet", action="store_true"); p.set_defaults(fn=cmd_ensure)
+    p = sub.add_parser("serve", help="run the daemon in the foreground"); p.set_defaults(fn=cmd_serve)
+    p = sub.add_parser("monitor", help="plugin monitor: one line per answer for this session")
+    p.set_defaults(fn=cmd_monitor)
+    p = sub.add_parser("ctl", help="the mod's calls to the daemon")
+    p.add_argument("what", choices=["msg-claim", "msg-ack", "msg-status", "hello", "adopt"])
+    p.add_argument("id", nargs="?"); p.add_argument("--session"); p.add_argument("--cwd")
+    p.add_argument("--handed", action="store_true"); p.add_argument("--error"); p.add_argument("--via")
+    p.add_argument("--status"); p.add_argument("--min-age", type=float, default=30.0)
+    p.set_defaults(fn=cmd_ctl)
+    p = sub.add_parser("migrate", help="move packs to the local server (store, local block, catch-up messages)")
+    p.add_argument("projects", nargs="*"); p.add_argument("--all", action="store_true")
+    p.add_argument("--dry-run", action="store_true"); p.add_argument("--json", action="store_true")
+    p.add_argument("--open", action="store_true", help="open the pages that have open cards")
+    p.add_argument("--cwd", help="cwd for packs that never recorded one (default: config cwd, else this directory)")
+    p.set_defaults(fn=cmd_migrate)
     p = sub.add_parser("hook", help="settings.json command hooks: session-start (context) and stop (chat-question check)")
     p.add_argument("event", choices=["session-start", "stop"]); p.set_defaults(fn=cmd_hook)
     p = sub.add_parser("sent", help="stamp sent_at on open cards after telling the user")
