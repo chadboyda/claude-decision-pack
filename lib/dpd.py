@@ -99,6 +99,7 @@ class App:
         self.clashes = []
         self.lock = threading.RLock()
         self.subs = {}          # project -> set of queue.Queue (SSE pages)
+        self._names, self._names_at = {}, -1e9
         self.monitors = {}      # session -> {"qs": [queue, oldest first], "cwd": str}
         self.mods = {}          # session -> {"seen": t, "cwd": str}
         self.first_seen = {}    # session -> first time any channel said hello
@@ -299,19 +300,52 @@ class App:
                     m["cwd"] = norm_cwd(cwd)
         self.changed.set()
 
-    def route(self, project):
-        """owner_session when it is live, else the oldest live session in the pack's cwd, else nobody (stays queued)."""
+    def route_candidates(self, project):
+        """In order: the pack's owner session, the session picked on its page (local.route_session), then the
+        configured default_session (config or $DP_DEFAULT_SESSION). An id may be a prefix ("3c943f60")."""
         ps = self.pack(project)
         local = (ps.raw.get("local") if ps else None) or {}
+        return [x for x in (local.get("owner_session"), local.get("route_session"),
+                            dp.setting("DP_DEFAULT_SESSION", "default_session")) if x]
+
+    def route(self, project):
+        """The first live session of route_candidates, else nobody: the answer stays queued and the page asks which
+        session should take it. Never the oldest session in the folder: that is often an unrelated background job."""
         live = self.live()
-        owner = local.get("owner_session")
-        if owner and owner in live:
-            return owner
-        cwd = norm_cwd(local.get("cwd"))
-        if not cwd:
-            return None
-        cands = sorted((sid for sid in live if self.cwd_of(sid) == cwd), key=lambda s: self.first_seen.get(s, 0))
-        return cands[0] if cands else None
+        for want in self.route_candidates(project):
+            hit = sorted(sid for sid in live if sid == want or sid.startswith(want))
+            if hit:
+                return hit[0]
+        return None
+
+    def session_name(self, sid):
+        """A person-readable name: the background job's name (~/.claude/jobs/*/state.json), else the folder."""
+        now = self.clock()
+        if now - self._names_at > 10:
+            names = {}
+            base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "jobs"
+            for f in base.glob("*/state.json"):
+                try:
+                    j = json.loads(f.read_text())
+                except (OSError, ValueError):
+                    continue
+                if j.get("sessionId") and j.get("name"):
+                    names[j["sessionId"]] = str(j["name"])[:80]
+            self._names, self._names_at = names, now
+        return self._names.get(sid) or f"{os.path.basename(self.cwd_of(sid) or '') or 'session'} ({sid[:8]})"
+
+    def sessions_for(self, project):
+        """The page's session picker: live sessions in the pack's folder, plus any live route candidate."""
+        ps = self.pack(project)
+        cwd = norm_cwd(((ps.raw.get("local") if ps else None) or {}).get("cwd"))
+        target = self.route(project)
+        out = []
+        for sid in sorted(self.live()):
+            if self.cwd_of(sid) == cwd or sid == target:
+                out.append({"id": sid, "name": self.session_name(sid), "cwd": self.cwd_of(sid)})
+        out.sort(key=lambda x: (x["id"] != target, x["name"].lower()))
+        local = (ps.raw.get("local") if ps else None) or {}
+        return {"sessions": out, "target": target, "chosen": local.get("route_session"), "owner": local.get("owner_session")}
 
     def message_text(self, m):
         p = m["project"]
@@ -677,7 +711,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._same_site_get():
                 return self._err(403, "forbidden")
             return self._send(200, {"token": self.app.token})
-        m = re.fullmatch(r"p/([^/]+)/(snapshot|events|listening|responses/[^/]+|assets|send|comments)", rest)
+        m = re.fullmatch(r"p/([^/]+)/(snapshot|events|listening|sessions|route|responses/[^/]+|assets|send|comments)", rest)
         if not m:
             return self._err(404, "not found")
         ps = self.app.pack(m.group(1))
@@ -685,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(404, "no such pack")
         what = m.group(2)
         if method == "GET":
-            if what not in ("snapshot", "events", "listening"):
+            if what not in ("snapshot", "events", "listening", "sessions"):
                 return self._err(405, "method not allowed")
             tok = self.headers.get("X-DP-Token") or (qs.get("t") or [""])[0]
             if not self._same_site_get() or not self._token_ok(tok):
@@ -694,6 +728,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self.app.snapshot(ps))
             if what == "listening":  # is a Claude session there to take Send to Claude now?
                 return self._send(200, {"listening": bool(self.app.route(ps.project))})
+            if what == "sessions":
+                return self._send(200, self.app.sessions_for(ps.project))
             return self._sse(ps, qs)
         if not self._write_ok():
             return self._err(403, "forbidden")
@@ -703,6 +739,14 @@ class Handler(BaseHTTPRequestHandler):
             raw = self._body(store.MAX_UPLOAD)
             aid = store.save_asset(ps.pdir, self.headers.get("Content-Type"), raw)
             return self._send(200, {"id": aid})
+        if what == "route" and method == "POST":
+            sid = str(self._json_body(1024).get("session") or "")
+            if sid and sid not in {x["id"] for x in self.app.sessions_for(ps.project)["sessions"]}:
+                raise store.StoreError(400, "not_live", "that session is not live in this pack's folder")
+            dp.set_route_session(ps.project, sid or None)
+            self.app.refresh_packs(force=True)
+            self.app.changed.set()
+            return self._send(200, self.app.sessions_for(ps.project))
         if what == "send" and method == "POST":
             body = self._json_body(8 * 1024)
             text = str(body.get("text") or "")

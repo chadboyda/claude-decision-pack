@@ -208,6 +208,9 @@ section h2{font-size:1rem;margin:8px 0}
 
 /* send bar */
 .sendbar{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--surface);border-top:1px solid var(--line);padding:10px max(16px,env(safe-area-inset-right,0px)) calc(10px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.routepick{display:inline-flex;align-items:center;gap:8px;font-size:.88rem;color:var(--muted)}
+.routepick select{min-height:44px;max-width:min(60vw,340px);padding:0 10px;border:1px solid var(--line);border-radius:4px;background:var(--surface);color:var(--fg,inherit);font:inherit}
+.routepick.need select{border-color:var(--focus);box-shadow:inset 0 0 0 1px var(--focus)}
 .sendbar button{min-height:48px;padding:0 18px;border-radius:4px;border:0;background:var(--accent);color:var(--accent-fg);font-weight:700}
 
 /* lightbox */
@@ -296,7 +299,7 @@ section h2{font-size:1rem;margin:8px 0}
   <section id="fyi" class="fyi" hidden><h2>For your info</h2><div id="fyilist"></div></section>
   <section id="log" hidden><h2>Decided</h2><div id="loglist"></div></section>
 </div>
-<div class="sendbar" id="sendbar" hidden><span id="sendtext"></span><button id="sendbtn" type="button">Send to Claude</button></div>
+<div class="sendbar" id="sendbar" hidden><span id="sendtext"></span><label class="routepick" id="routepick" hidden><span>Answers go to</span><select id="routesel"></select></label><button id="sendbtn" type="button">Send to Claude</button></div>
 
 <script>
 (function(){
@@ -373,7 +376,7 @@ function save(d, patch){
   S.responses[d.id] = doc;
   var prev = S.saving[d.id] || Promise.resolve();
   S.saving[d.id] = prev.then(function(){
-    return S.db.doc("responses/" + d.id).set(doc).then(function(){ delete S.errors[d.id]; }, function(e){
+    return S.db.doc("responses/" + d.id).set(doc).then(function(){ delete S.errors[d.id]; loadRoute(); }, function(e){
       S.errors[d.id] = (e && e.code === "invalid_argument") ? "Saving is off for you here. Answer in chat." : "Not saved. Try again.";
       if (e && e.code === "invalid_argument") S.readOnly = true;
       render();
@@ -424,6 +427,38 @@ function recheckSend(force){
   }, function(){ S.checkingSend = false; });
 }
 document.addEventListener("visibilitychange", function(){ if (document.visibilityState === "visible" && unsent().length) recheckSend(true); });
+/* The session picker (Carat's pattern): which live Claude session in this pack's folder takes its answers. With no
+   owner session live and nothing picked, answers wait; they never go to whichever job happens to share the folder. */
+function loadRoute(){
+  if (!S.route) return Promise.resolve();
+  return S.route.sessions().then(function(j){
+    S.routeInfo = j || null;
+    if (j) S.canSend = j.target ? "available" : "unknown";  /* the daemon's own answer to "who takes it now" */
+    render();
+  }, function(){});
+}
+function renderRoute(bar){
+  var lab = document.getElementById("routepick"), sel = document.getElementById("routesel");
+  var info = S.routeInfo, list = (info && info.sessions) || [];
+  lab.hidden = S.readOnly || !list.length;
+  if (lab.hidden) return;
+  if (bar.hidden) bar.hidden = false;
+  var need = !info.target;
+  lab.classList.toggle("need", need);
+  var want = info.target || "";
+  if (sel.dataset.sig !== JSON.stringify([want, list])){
+    sel.textContent = "";
+    if (need) sel.appendChild(h("option", {value:"", text:"Pick a Claude session…"}));
+    list.forEach(function(x){ sel.appendChild(h("option", {value:x.id, text:x.name})); });
+    sel.value = want;
+    sel.dataset.sig = JSON.stringify([want, list]);
+  }
+  sel.onchange = function(){
+    if (!sel.value) return;
+    S.route.choose(sel.value).then(function(j){ S.routeInfo = j; S.canSend = "available"; S.sentNote = ""; render(); },
+      function(){ S.sentNote = "That session is gone. Pick another."; loadRoute(); });
+  };
+}
 /* No session listening right now: the daemon keeps the answer queued and pushes it the moment a session opens. */
 var QUEUED_NOTE = "Saved. It goes to Claude as soon as a session opens.";
 function onSend(){
@@ -1067,7 +1102,8 @@ function render(){
   /* On the local server every saved answer is pushed to the listening session at once (no Send needed). */
   var live = S.canSend === "available";
   document.getElementById("sendtext").textContent = un.length ? (un.length + (un.length === 1 ? " answer " : " answers ") +
-    (live && window.DP_SERVER ? "sent to Claude" : "saved") + (live ? "" : " · they go to Claude as soon as a session opens")) : (S.sentNote || "");
+    (live && window.DP_SERVER ? "sent to Claude" : "saved") + (live ? "" : (S.routeInfo && (S.routeInfo.sessions || []).length ? " · pick the session that takes them" : " · they go to Claude as soon as a session opens"))) : (S.sentNote || "");
+  renderRoute(bar);
   var sb = document.getElementById("sendbtn");
   sb.hidden = !un.length || S.canSend !== "available";
   if (un.length && S.canSend !== "available") recheckSend(false);
@@ -1146,6 +1182,9 @@ async function start(){
   try { S.assets = await window.claude.use("assets"); } catch(e){}
   var comments = null; try { comments = await window.claude.use("comments"); } catch(e){}
   S.comments = comments;
+  try { S.route = await window.claude.use("route"); } catch(e){ S.route = null; }
+  loadRoute();
+  setInterval(function(){ if (document.visibilityState === "visible") loadRoute(); }, 15000);
   if (comments){
     try { S.canSend = await comments.canSendToClaude(); } catch(e){ S.canSend = "off"; }
     if (comments.customAnchors){

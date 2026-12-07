@@ -1,6 +1,6 @@
 {
   "name": "decision-pack",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "When Claude needs your input, feedback or a decision, it builds one page per project, served on this machine by a small local server: one card per decision with Claude's pick, a picture per option with numbered callouts, big answer buttons, a note box and tap-to-point on the picture. Answers save as you tap and reach the waiting session through the plugin monitor. /decision-pack lists packs.",
   "license": "MIT",
   "author": {

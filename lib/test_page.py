@@ -33,6 +33,7 @@ window.DP_SERVER = {token:"tok", project:"sample", base:"/p/sample/", timezone:"
   var seed = window.DP_SEED; delete window.DP_LOCAL_PACK;
   window.DP_WRITES = []; window.DP_SENT = []; window.DP_SNAPSHOTS = 0; window.DP_ES = []; window.DP_PUT_STATUS = 0;
   window.DP_LISTENING = true; window.DP_COMMENTS = [];
+  window.DP_ROUTE = {sessions:[], chosen:null, owner:null};  /* target follows DP_LISTENING unless a test sets it */
   var versions = {};
   function reply(status, obj){ return Promise.resolve(new Response(JSON.stringify(obj), {status:status, headers:{"Content-Type":"application/json"}})); }
   window.fetch = function(url, o){
@@ -51,6 +52,12 @@ window.DP_SERVER = {token:"tok", project:"sample", base:"/p/sample/", timezone:"
       return reply(200, {version:versions[id]});
     }
     if (/\/listening$/.test(path)) return reply(200, {listening:window.DP_LISTENING});
+    if (/\/sessions$/.test(path)) return reply(200, Object.assign({}, window.DP_ROUTE,
+      window.DP_ROUTE.target === undefined ? {target:window.DP_LISTENING ? "S1" : null} : {}));
+    if (/\/route$/.test(path) && m === "POST"){
+      var sid = JSON.parse(o.body).session; window.DP_ROUTE = Object.assign({}, window.DP_ROUTE, {target:sid, chosen:sid});
+      window.DP_LISTENING = true; return reply(200, window.DP_ROUTE);
+    }
     if (/\/send$/.test(path) && m === "POST"){
       window.DP_SENT.push(JSON.parse(o.body));
       return reply(200, {msg_id:"m_1", delivery:window.DP_LISTENING ? "routed" : "queued"});
@@ -317,6 +324,28 @@ class TestPage(unittest.TestCase):
             w = [x for x in pg.evaluate("window.DP_WRITES") if x[0] == "responses/Q-3"][-1][1]
             self.assertEqual(w["asset_ids"], [])
             self.assertEqual(pg.evaluate("document.activeElement.id"), "note-Q-3")
+            self.assertEqual(pg._errors, [])
+        finally:
+            ctx.close()
+
+    def test_session_picker_routes_a_pack_with_no_live_owner(self):
+        """No owner live and nothing picked: the page lists the folder's live sessions by name and asks; the pick
+        is sent to the daemon and the bar then says the answers went to Claude."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("""window.DP_LISTENING = false; window.DP_ROUTE = {sessions:[
+              {id:"s-main", name:"plus-membership-dashboard (2)", cwd:"/x"}, {id:"s-job", name:"agency-filter-ship", cwd:"/x"}],
+              target:null, chosen:null, owner:null};""")
+            pg.locator("#d-Q-1 button.opt").nth(1).click()
+            pg.wait_for_selector("#routepick:not([hidden])", timeout=20000)
+            opts = pg.eval_on_selector_all("#routesel option", "els => els.map(e => e.textContent)")
+            self.assertEqual(opts, ["Pick a Claude session…", "plus-membership-dashboard (2)", "agency-filter-ship"])
+            self.assertIn("pick the session that takes them", pg.inner_text("#sendtext"))
+            self.assertTrue(pg.locator("#routepick.need").count())
+            pg.select_option("#routesel", "s-main")
+            pg.wait_for_function("document.getElementById('sendtext').textContent.indexOf('sent to Claude') >= 0", timeout=3000)
+            self.assertEqual(pg.evaluate("window.DP_ROUTE.chosen"), "s-main")
+            self.assertEqual(pg.locator("#routepick.need").count(), 0)
             self.assertEqual(pg._errors, [])
         finally:
             ctx.close()

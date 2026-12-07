@@ -1244,6 +1244,18 @@ def live_sessions():
     return {r["session"] for r in (h or {}).get("receivers") or []}
 
 
+def set_route_session(project, sid):
+    """The session the pack's page picked to take its answers (None clears it). Kept in pack.json, so the choice
+    holds across browsers and daemon restarts."""
+    pk = load_pack(project)
+    loc = pk.setdefault("local", {})
+    if sid:
+        loc["route_session"] = sid
+    else:
+        loc.pop("route_session", None)
+    save_pack(pk)
+
+
 def adopt(session, cwd):
     """A session starting in a pack's cwd takes the packs whose owner session is gone (open cards only)."""
     if not session:
@@ -2139,8 +2151,8 @@ def cron_note_once(sid):
 
 def hook_session_start(hook_input=None):
     """SessionStart hook: plain stdout goes into the model's context. It starts the daemon (in the background),
-    names each pack with open cards and its local page, the answers waiting in this cwd, and adopts the packs of
-    this cwd whose owner session is gone. Past-due defaults are only named here, never applied."""
+    names each pack with open cards and its local page and the answers waiting in this cwd. It never takes a pack
+    over (see adopt). Past-due defaults are only named here, never applied."""
     import daemon_ctl
     hook_input = hook_input or {}
     sid = None if daemon_ctl.is_child() else (hook_input.get("session_id") or daemon_ctl.session_id())
@@ -2148,7 +2160,9 @@ def hook_session_start(hook_input=None):
     if not daemon_off():
         daemon_ctl.ensure_bg()
     bad = []
-    adopted = adopt(sid, cwd) if sid else []
+    # No adopting: a session that merely starts in a pack's folder (often an unrelated background job) never takes its
+    # answers. The page's session picker, or the configured default_session, says who does.
+    adopted = []
     lines, waiting = [], []
     for r in local_rows(bad):
         if not (r["open"] or r["unclosed"] or r["unsynced"]):
