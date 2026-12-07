@@ -33,6 +33,7 @@ VENDOR = HERE / "vendor"
 TEMPLATE_VERSION = "0.1.0"
 USER_SOURCES = ("page", "todo-watch", "chat", "comment", "default")
 RESOLVE_STATUSES = ("decided", "dropped")
+CLOSED_STATUSES = ("decided", "defaulted", "dropped")  # counted as closed (moot cards are counted nowhere)
 UI_KINDS = ("real_ui", "mock", "pair")
 # Shots made by us, where blank canvas carries no meaning: trim them. A real UI shot keeps its spacing, and a
 # chart keeps its axes (cutting rows would change bar lengths).
@@ -751,12 +752,24 @@ def reads_as_drop(note):
 ACTION_KINDS = ("something_else", "material")
 
 
-def answer_action(project, did, kind, words, read_as=None):
+def note_intent(kind, note):
+    """What a free-text answer asks of the session: "drop" (a plain drop note closes the card by itself), "action"
+    (act on it, then resolve), or None (not a free-text answer)."""
+    if kind == "something_else" and reads_as_drop(note):
+        return "drop"
+    return "action" if kind in ACTION_KINDS else None
+
+
+def resolve_hint(project, did="<id>", outcome="<what you did>"):
+    return f'decision-pack resolve {project} {did} --status decided|dropped --outcome "{outcome}"'
+
+
+def answer_action(project, did, kind, words):
     """What the session must do with a free-text answer, quoting the note. None when nothing is left to do."""
-    if read_as or kind not in ACTION_KINDS:
+    if note_intent(kind, words) != "action":
         return None
     q = f' "{words.strip()}"' if (words or "").strip() else ""
-    close = f"decision-pack resolve {project} {did} --status decided|dropped --outcome \"<what you did>\""
+    close = resolve_hint(project, did)
     if kind == "material":
         return f"{did} show me more first{q}: build it, add the new version and publish; or close it: {close}"
     return f"{did} something else{q}: act on the note, then close the card: {close}"
@@ -805,20 +818,13 @@ def record(project, did, choice_key=None, kind="pick", source="page", words="", 
         d["outcome"] = {"choice_key": choice_key, "label": opt.get("button") if opt else "Earlier answer stands",
                         "by": "default" if source == "default" else "user", "decided_at": answered_at,
                         "decided_at_local": fmt_local(answered_at), "result": (d.get("outcome") or {}).get("result")}
-        mirrors["todo_watch"] = close_tw(d, words or (opt or {}).get("button") or kind) if use_tw else \
-            not (d.get("todo_watch") or {}).get("ledger")
+        mirrors["todo_watch"] = tw_mirror(d, words or (opt or {}).get("button") or kind, use_tw)
     elif kind == "material":
         d["status"] = "needs_material"
-    read_as = None
-    if kind == "something_else" and not stale:
-        if reads_as_drop(words):
-            read_as = "dropped"
-            d["status"] = "dropped"
-            d["outcome"] = {"choice_key": None, "label": "Dropped", "by": "user", "decided_at": answered_at,
-                            "decided_at_local": fmt_local(answered_at), "result": f'Dropped, from your note "{words.strip()}"',
-                            "read_from": words.strip()}
-            mirrors["todo_watch"] = close_tw(d, words) if use_tw else not (d.get("todo_watch") or {}).get("ledger")
-        elif d.get("status") == "dropped":
+    intent = None if stale else note_intent(kind, words)
+    if intent == "drop":
+        close_card(d, "dropped", f'Dropped, from your note "{words.strip()}"', answered_at, words.strip(), use_tw)
+    elif kind == "something_else" and not stale and d.get("status") == "dropped":
             d["status"] = "open"  # a new note on a dropped card asks for something: it is open again
     if source != "default":
         # A default is not an answer from the user. Leaving synced_answer_at alone means any page answer they
@@ -830,12 +836,27 @@ def record(project, did, choice_key=None, kind="pick", source="page", words="", 
     save_pack(pack)
     upd = page_update_file(pack, d)
     res = {"row": row, "status": d["status"], "page_update": str(upd), "stale": stale}
-    if read_as:
-        res["read_as"] = f'{read_as}: read from the note "{words.strip()}"'
-    act = None if stale else answer_action(project, did, kind, words, read_as)
-    if act:
-        res["action"] = act
+    if intent == "drop":
+        res["read_as"] = f'dropped: read from the note "{words.strip()}"'
+    elif intent == "action":
+        res["action"] = answer_action(project, did, kind, words)
     return res
+
+
+def close_card(d, status, result, when, read_from=None, use_tw=True, opt=None, **extra):
+    """Close a card as decided or dropped with an outcome the page shows, and close its Todo Watch item."""
+    d["status"] = status
+    d["outcome"] = {"choice_key": opt["key"] if opt else None,
+                    "label": opt.get("button") if opt else ("Dropped" if status == "dropped" else "As your note asked"),
+                    "by": "user", "decided_at": when, "decided_at_local": fmt_local(when), "result": result, **extra}
+    if read_from:
+        d["outcome"]["read_from"] = read_from
+    d.setdefault("mirrors", {})["todo_watch"] = tw_mirror(d, result, use_tw)
+
+
+def tw_mirror(d, words, use_tw):
+    """The todo_watch mirror after a close: done when Todo Watch took it, or when there is nothing to close."""
+    return close_tw(d, words) if use_tw else not (d.get("todo_watch") or {}).get("ledger")
 
 
 def resolve(project, did, status, text, choice_key=None, use_tw=True):
@@ -852,17 +873,9 @@ def resolve(project, did, status, text, choice_key=None, use_tw=True):
         die(f"{did} has no option {choice_key}")
     rows = [r for r in read_log() if r.get("project") == project and r.get("id") == did]
     note = next((r.get("words") for r in reversed(rows) if (r.get("words") or "").strip()), None)
-    when = iso(now_utc())
-    d["status"] = status
-    label = opt.get("button") if opt else ("Dropped" if status == "dropped" else "As your note asked")
-    d["outcome"] = {"choice_key": choice_key, "label": label, "by": "user",
-                    "decided_at": when, "decided_at_local": fmt_local(when), "result": text.strip(),
-                    "resolved_by": "session"}
-    if note:
-        d["outcome"]["read_from"] = note
-    mirrors = d.setdefault("mirrors", {})
+    close_card(d, status, text.strip(), iso(now_utc()), note, use_tw, opt, resolved_by="session")
+    mirrors = d["mirrors"]
     mirrors["log"] = mirrors.get("log") or bool(rows)
-    mirrors["todo_watch"] = close_tw(d, text) if use_tw else not (d.get("todo_watch") or {}).get("ledger")
     mirrors["page"] = bool(pack.get("local"))
     save_pack(pack)
     upd = page_update_file(pack, d)
@@ -1296,7 +1309,7 @@ def status_summary():
                         next_due = t
                 if d.get("door") == "one_way" and d.get("sent_at") and now - parse_iso(d["sent_at"]) > dt.timedelta(hours=24):
                     stuck.append(d["id"])
-            elif d.get("status") in ("decided", "defaulted", "dropped"):
+            elif d.get("status") in CLOSED_STATUSES:
                 n_dec += 1
                 not_closed += is_unclosed(d, bool(pk.get("local")))
     bits = [f"{n_open} open"]
@@ -1825,8 +1838,8 @@ def cmd_outcome(a):
     save_pack(pack)
     print(page_update_file(pack, d))
     if is_open(d):
-        print(f"{a.id} is still {d['status']}: an outcome alone does not close it. Close it: decision-pack resolve "
-              f"{a.project} {a.id} --status decided|dropped --outcome \"{a.text}\"", file=sys.stderr)
+        print(f"{a.id} is still {d['status']}: an outcome alone does not close it. Close it: "
+              f"{resolve_hint(a.project, a.id, a.text)}", file=sys.stderr)
 
 
 def cmd_resolve(a):
@@ -1885,8 +1898,8 @@ def cmd_status(a):
         for d in ds:
             m = d.get("mirrors") or {}
             if outcome_but_open(d):
-                print(f"    {d['id']} has an outcome but is still {d['status']}: decision-pack resolve {pk['project']} "
-                      f"{d['id']} --status decided|dropped --outcome \"{d['outcome']['result']}\"")
+                print(f"    {d['id']} has an outcome but is still {d['status']}: "
+                      f"{resolve_hint(pk['project'], d['id'], d['outcome']['result'])}")
             if is_unclosed(d, bool(pk.get("local"))):
                 miss = [k for k in mirror_keys(bool(pk.get("local"))) if not m.get(k)]
                 print(f"    {d['id']} not closed: {', '.join(miss)}")
@@ -1935,12 +1948,11 @@ def preview_response(project, r):
     """A new answer as sync (without --apply) prints it: what a free-text note will read as, or the action it asks."""
     out = dict(r)
     kind, note = r.get("kind"), (r.get("note") or "").strip()
-    if kind == "something_else" and reads_as_drop(note):
+    intent = note_intent(kind, note)
+    if intent == "drop":
         out["read_as"] = f'dropped: read from the note "{note}" (sync --apply closes it)'
-    else:
-        act = answer_action(project, r.get("decision_id"), kind, note)
-        if act:
-            out["action"] = act
+    elif intent == "action":
+        out["action"] = answer_action(project, r.get("decision_id"), kind, note)
     return out
 
 

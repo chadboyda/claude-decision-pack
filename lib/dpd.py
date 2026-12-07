@@ -87,7 +87,7 @@ class PackState:
         ds = self.raw.get("decisions") or []
         return {"open": sum(1 for d in ds if d.get("status") == "open"),
                 "needs_material": sum(1 for d in ds if d.get("status") == "needs_material"),
-                "decided": sum(1 for d in ds if d.get("status") in ("decided", "defaulted", "dropped"))}
+                "decided": sum(1 for d in ds if d.get("status") in dp.CLOSED_STATUSES)}
 
 
 class App:
@@ -328,11 +328,10 @@ class App:
         for did in pl.get("ids") or []:
             r = (store.read_response(ps.pdir, did) or {}).get("data") if ps else None
             parts.append(f"{did} {answer_words(r)}")
-            if r and r.get("kind") in dp.ACTION_KINDS and not (r.get("kind") == "something_else" and dp.reads_as_drop(r.get("note"))):
+            if r and dp.note_intent(r.get("kind"), r.get("note")) == "action":
                 acts.append(did)
         if acts:
-            tail += (f"; then act on {', '.join(acts)} and close each: decision-pack resolve {p} <id> "
-                     f"--status decided|dropped --outcome \"<what you did>\"")
+            tail += f"; then act on {', '.join(acts)} and close each: {dp.resolve_hint(p)}"
         n = len(parts)
         what = f"{n} new answer{'s' if n != 1 else ''}"
         if m["kind"] == "migrated":
@@ -432,10 +431,11 @@ def answer_words(r):
         w = KIND_WORDS[kind]
     else:
         w = "note" if note else ("pointed" if r.get("regions") else "answer")
-    if kind in dp.ACTION_KINDS and note:
+    intent = dp.note_intent(kind, note)
+    if intent and note:
         # A free-text answer is an action item: quote the note so the session sees what was asked.
         q = note if len(note) <= 200 else note[:199] + "…"
-        w += f': "{q}"' + (" (reads as drop)" if kind == "something_else" and dp.reads_as_drop(note) else "")
+        w += f': "{q}"' + (" (reads as drop)" if intent == "drop" else "")
     elif note and w != "note":
         w += " + note"
     return w
