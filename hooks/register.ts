@@ -32,6 +32,7 @@ type Msg = { id: string; project: string; text: string }
 
 const st = { sid: '', summaryPath: '', lastEnsure: 0, delivering: false, interactive: true, streaming: false }
 const outcomes = new Map<string, string[]>()
+const inFlight = new Set<string>() // submitted, prompt not yet in: the stream and the 30 s claim never both submit it
 const turnToMsg = new Map<string, string>()
 
 async function dp($: any, args: string[], timeoutMs = 20_000): Promise<{ ok: boolean; out: string }> {
@@ -76,6 +77,8 @@ async function deliver($: any): Promise<void> {
 async function submit($: any, m: Msg): Promise<void> {
   const done = outcomes.get(m.id)
   if (done) return ack($, m.id, done)
+  if (inFlight.has(m.id)) return
+  inFlight.add(m.id)
   let err = ''
   try {
     await $.prompt.submit({ text: m.text, asUser: true })
@@ -84,19 +87,22 @@ async function submit($: any, m: Msg): Promise<void> {
   }
   const args = err ? ['--error', err.slice(0, 200)] : ['--handed']
   outcomes.set(m.id, args)
+  inFlight.delete(m.id)
   await ack($, m.id, args)
 }
 
 /**
  * The live channel (Carat's pattern): a long-lived `decision-pack monitor --jsonl` for this session. Each line is
- * one message, submitted at once. The stream acks a message itself after printing it; the ack here records that it
- * was handed to Claude. If the stream ends, it is started again after a short wait.
+ * one message, submitted at once. The ack here (handed, or the submit error) is the only one: the stream does not ack
+ * what it prints. If the stream ends, it is started again after a short wait.
  */
-function stream($: any, cwd: string): void {
+async function stream($: any, cwd: string): Promise<void> {
   if (st.streaming) return
   st.streaming = true
+  // The hook environment carries CLAUDE_PID, so the stream stops when this Claude does instead of staying behind.
   const proc = $.process.spawn({
     argv: ['python3', '-I', `${$.plugin.root}/lib/dp.py`, 'monitor', '--session', st.sid, '--cwd', cwd, '--jsonl'],
+    env: await $.process.hookEnv(),
   })
   let pending = ''
   void (async () => {
@@ -121,7 +127,7 @@ function stream($: any, cwd: string): void {
       $.ui.log(`decision-pack: answer stream stopped (${err instanceof Error ? err.message : String(err)})`, { to: 'debug' })
     } finally {
       st.streaming = false
-      $.clock.after(5_000, () => stream($, cwd))
+      $.clock.after(5_000, () => void stream($, cwd))
     }
   })()
 }
@@ -176,7 +182,7 @@ export function register(on: On) {
         void dp($, ['ctl', 'hello', '--session', st.sid])
       })
       void dp($, ['ctl', 'hello', '--session', st.sid])
-      stream($, await $.session.cwd())
+      void stream($, await $.session.cwd())
     }
     return next(e)
   })

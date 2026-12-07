@@ -340,6 +340,8 @@ class TestFlow(DaemonCase):
         self.assertEqual(m["project"], "sample")
         self.assertTrue(m["id"].startswith("m_"))
         self.assertIn('Q-1 pick B: "only for new buyers"', m["text"])
+        self.assertTrue(self.app.queue.pending())  # printing is not delivery: the module acks once the prompt is in
+        self.assertIsNone(self.app.queue.ack(m["id"], "mod"))
         self.wait_for(lambda: not self.app.queue.pending(), 3.0)
         self.assertEqual(outs[0].getvalue(), "")  # the older stream did not get it too
         for s in stops:

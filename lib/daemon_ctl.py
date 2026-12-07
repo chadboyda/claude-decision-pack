@@ -244,10 +244,17 @@ def monitor(out=None, stop=None, sid=None, cwd=None, jsonl=False):
                         mid, text = m.get("id"), m.get("text")
                         if not mid or not text:
                             continue
+                        flat = " ".join(str(text).split())
+                        if jsonl:
+                            # The hooks module acks it (handed, or the submit error) once the prompt is in: printing
+                            # is not delivery. A lease that runs out brings it back, and the module never submits twice.
+                            try:
+                                print(json.dumps({"id": mid, "project": m.get("project"), "text": flat},
+                                                 ensure_ascii=False), file=out, flush=True)
+                            except BrokenPipeError:
+                                return 0  # the module (and its session) is gone
+                            continue
                         if mid not in printed:
-                            flat = " ".join(str(text).split())
-                            if jsonl:
-                                flat = json.dumps({"id": mid, "project": m.get("project"), "text": flat}, ensure_ascii=False)
                             print(flat, file=out, flush=True)
                             printed.add(mid)
                         for _ in range(3):
