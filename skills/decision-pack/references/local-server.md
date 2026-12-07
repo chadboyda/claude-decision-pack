@@ -54,9 +54,12 @@ once when the CLI posts `/internal/changed` after a write) and pushes changed ca
 1. The page saves the answer to `store/responses/` first; the daemon then queues it. Answers from one pack batch into
    one message that waits 2 s for more clicks (60 s at most). Send to Claude flushes the batch at once; a region
    comment goes at once.
-2. Routing: the pack's `local.owner_session` when it is live, else the oldest live session whose cwd is the pack's
-   `local.cwd`, else it waits. A later session starting in that cwd takes the pack over (SessionStart hook). A
-   subagent or workflow child (`CLAUDE_CODE_CHILD_SESSION`) never owns a pack, never adopts one and runs no monitor,
+2. Routing, first live one wins: the pack's `local.owner_session`, the session picked on its page
+   (`local.route_session`, the "Answers go to" picker, which lists the live sessions in the pack's folder by their
+   job name), then the configured `default_session` (config.json or `$DP_DEFAULT_SESSION`; a prefix such as
+   `3c943f60` works). Otherwise the answer waits and the page asks which session should take it. It never goes to
+   whichever session happens to share the folder, and a session starting there never takes the pack over. A
+   subagent or workflow child (`CLAUDE_CODE_CHILD_SESSION`) never owns a pack and runs no monitor,
    so a pack a child publishes or migrates still answers to the main session (`--session` names one explicitly).
    A monitor sends its Claude's pid; when that process dies the session stops counting as live at once.
 3. Channel A, the plugin monitor (`decision-pack monitor`, in `monitors/monitors.json`): holds `/internal/stream`

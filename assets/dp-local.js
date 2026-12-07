@@ -322,11 +322,18 @@
     }
   };
 
+  /* Which Claude session takes this pack's answers: the live sessions in its folder, and the page's pick. */
+  var route = {
+    sessions:function(){ return req("GET", API + "/sessions"); },
+    choose:function(id){ return req("POST", API + "/route", JSON.stringify({session:id || ""}), "application/json"); }
+  };
+
   var runtime = {use:function(name){
     if (name === "db") return Promise.resolve(db);
     if (name === "user") return Promise.resolve(user);
     if (name === "assets") return Promise.resolve(assets);
     if (name === "comments") return Promise.resolve(comments);
+    if (name === "route") return Promise.resolve(route);
     return Promise.resolve(null);
   }};
   window.DP_RUNTIME = runtime;

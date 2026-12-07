@@ -347,16 +347,48 @@ class TestFlow(DaemonCase):
         for s in stops:
             s.set()
 
-    def test_routing_owner_then_cwd(self):
+    def test_routing_owner_then_picked_then_default_never_the_folder(self):
+        """A pack whose owner is gone never goes to whatever session is in its folder (often an unrelated background
+        job): it waits for the page's pick or the configured default session."""
         self.answer()
-        self.assertIsNone(self.app.route("sample"))  # nobody listening: stays queued
         self.app.hello("S2", self.tmp, "mod")
-        self.assertEqual(self.app.route("sample"), "S2")  # owner S1 is gone: the live session in its cwd
-        self.app.hello("S1", "/elsewhere", "mod")
-        self.assertEqual(self.app.route("sample"), "S1")  # the owner, once live, wins
         self.app.hello("S3", self.tmp, "mod")
+        self.assertIsNone(self.app.route("sample"))  # owner S1 gone, nobody picked: stays queued
+        st, j = self.req("GET", "/api/p/sample/sessions", headers=self.page_headers())
+        self.assertEqual(st, 200)
+        self.assertEqual({x["id"] for x in j["sessions"]}, {"S2", "S3"})
+        self.assertIsNone(j["target"])
+        self.assertTrue(all(x["name"] for x in j["sessions"]))
+        st, j = self.req("POST", "/api/p/sample/route", {"session": "S3"}, self.page_headers())
+        self.assertEqual((st, j["target"], j["chosen"]), (200, "S3", "S3"))
+        self.assertEqual(dp.load_pack("sample")["local"]["route_session"], "S3")  # remembered per pack
+        self.assertEqual(self.req("POST", "/api/p/sample/route", {"session": "NOPE"}, self.page_headers())[0], 400)
+        self.app.hello("S1", "/elsewhere", "mod")
+        self.assertEqual(self.app.route("sample"), "S3")  # the person's pick wins over the owner
+        self.app.mods["S3"]["seen"] -= 1000
+        self.assertEqual(self.app.route("sample"), "S1")  # pick gone: the owner
         self.app.mods["S1"]["seen"] -= 1000
-        self.assertEqual(self.app.route("sample"), "S2")  # oldest live session in the cwd first
+        self.assertIsNone(self.app.route("sample"))  # both gone: queued again, never S2 in the folder
+        self.app.hello("3c943f60-aaaa", "/elsewhere", "mod")
+        self.app.hello("3c943f61-bbbb", "/elsewhere", "mod")
+        for want, got in (("3c943f60", "3c943f60-aaaa"), ("3c943f6", None), ("3c94", None)):
+            os.environ["DP_DEFAULT_SESSION"] = want  # a prefix of 8+ that matches one live session
+            self.app._default_at = -1e9
+            self.assertEqual(self.app.route("sample"), got, want)
+        os.environ.pop("DP_DEFAULT_SESSION", None)
+        self.app._default_at = -1e9
+
+    def test_session_names_come_from_job_state(self):
+        jobs = Path(self.tmp) / "claude" / "jobs" / "abc"
+        jobs.mkdir(parents=True)
+        (jobs / "state.json").write_text(json.dumps({"sessionId": "S2", "name": "plus-membership-dashboard"}))
+        os.environ["CLAUDE_CONFIG_DIR"] = str(Path(self.tmp) / "claude")
+        try:
+            self.app.hello("S2", self.tmp, "mod")
+            self.assertEqual(self.app.session_name("S2"), "plus-membership-dashboard")
+            self.assertTrue(self.app.session_name("S9").endswith("(S9)"))
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
 
     def test_monitor_prints_then_acks(self):
         os.environ["CLAUDE_CODE_SESSION_ID"] = "S1"
@@ -385,6 +417,8 @@ class TestFlow(DaemonCase):
         self.assertEqual((st, j), (200, {"listening": False}))
         self.assertEqual(self.req("POST", "/api/p/sample/send", {"text": "go"}, self.page_headers())[1]["delivery"], "queued")
         self.app.hello("S2", self.tmp, "mod")
+        self.assertEqual(self.req("GET", "/api/p/sample/listening", headers=self.page_headers())[1], {"listening": False})
+        self.req("POST", "/api/p/sample/route", {"session": "S2"}, self.page_headers())
         self.assertEqual(self.req("GET", "/api/p/sample/listening", headers=self.page_headers())[1], {"listening": True})
         self.assertEqual(self.req("POST", "/api/p/sample/send", {"text": "go"}, self.page_headers())[1]["delivery"], "routed")
         self.assertEqual(self.req("GET", "/api/p/sample/listening", headers={"X-DP": "1"})[0], 403)  # token needed

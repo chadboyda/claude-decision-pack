@@ -115,8 +115,9 @@ time-label keys. They are read as `*_local`, and the page template accepts both.
 The plugin registers both hooks in `hooks/hooks.json` and the monitor in `monitors/monitors.json`;
 nothing to add to settings.json.
 - `session-start` starts the daemon in the background and prints into context each pack with open or
-  unclosed cards, its local URL, what is past due, the answers waiting in this cwd, and the packs this
-  session takes over (their owner session is gone). It never applies a default.
+  unclosed cards, its local URL, what is past due and the answers waiting in this cwd. It never takes a
+  pack over and never applies a default. A pack whose owner session is gone waits for the page's
+  "Answers go to" pick, or the `default_session` in config.json.
 - `stop` blocks the end of a turn once when the final message asks the user a question in chat
   ("…?", "Want me to…", "Should I…") with no pack link (a local pack URL counts). The retry carries
   `stop_hook_active`, so it can never loop.

@@ -26,7 +26,7 @@ FIX = HERE / "fixtures"
 TW_DETAIL = Path(os.environ["DP_TW_PARSER_DIR"]) if os.environ.get("DP_TW_PARSER_DIR") else None
 ENV_KEYS = ("DECISION_PACK_HOME", "XDG_CONFIG_HOME", "DP_TIMEZONE", "DP_LEDGER", "DP_MEMORY_DIR",
             "DP_TRANSCRIPTS_DIR", "DP_NOW", "DP_TW_BIN", "DP_STOP_HOOK", "CLAUDE_CONFIG_DIR", "DP_STATE_DIR",
-            "DP_NO_DAEMON", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "DP_SESSION_ID", "CLAUDE_PID")
+            "DP_NO_DAEMON", "DP_DEFAULT_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "DP_SESSION_ID", "CLAUDE_PID")
 
 
 def isolate(tmp):
@@ -45,6 +45,7 @@ def isolate(tmp):
     os.environ.pop("CLAUDE_CONFIG_DIR", None)
     os.environ["DP_STATE_DIR"] = str(Path(tmp) / "state")  # never the real daemon's queue or daemon.json
     os.environ["DP_NO_DAEMON"] = "1"  # unit tests start no background daemon
+    os.environ.pop("DP_DEFAULT_SESSION", None)
     for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "DP_SESSION_ID", "CLAUDE_PID"):
         os.environ.pop(k, None)  # the tests may run inside a Claude session, a child one included
     return old
@@ -1006,13 +1007,13 @@ class TestLocal(Base):
         self.run_dp("register", "sample", "--artifact", "https://claude.ai/artifact/Share", "--wake", "armed")
         self.assertEqual(dp.load_pack("sample")["shared_url"], "https://claude.ai/artifact/Share")
 
-    def test_session_start_adopts_and_counts_waiting(self):
+    def test_session_start_never_adopts_and_counts_waiting(self):
         self.publish()  # owner sess-1, which no daemon hears (no daemon at all here)
         self.answer("Q-1")
         out = dp.hook_session_start({"session_id": "sess-2", "cwd": self.tmp})
         self.assertIn("1 answer waiting in sample", out)
-        self.assertIn("this session now owns sample", out)
-        self.assertEqual(dp.load_pack("sample")["local"]["owner_session"], "sess-2")
+        self.assertNotIn("now owns", out)  # never taken over by whoever starts in the folder
+        self.assertEqual(dp.load_pack("sample")["local"]["owner_session"], "sess-1")
         self.assertIn("CronDelete", out)  # once per session
         self.assertNotIn("CronDelete", dp.hook_session_start({"session_id": "sess-2", "cwd": self.tmp}))
         self.assertIn("CronDelete", dp.hook_session_start({"session_id": "sess-3", "cwd": self.tmp}))  # a new session hears it
