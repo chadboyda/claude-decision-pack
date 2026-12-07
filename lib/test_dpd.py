@@ -364,15 +364,19 @@ class TestFlow(DaemonCase):
         self.assertEqual(dp.load_pack("sample")["local"]["route_session"], "S3")  # remembered per pack
         self.assertEqual(self.req("POST", "/api/p/sample/route", {"session": "NOPE"}, self.page_headers())[0], 400)
         self.app.hello("S1", "/elsewhere", "mod")
-        self.assertEqual(self.app.route("sample"), "S1")  # the owner, once live, wins
-        self.app.mods["S1"]["seen"] -= 1000
+        self.assertEqual(self.app.route("sample"), "S3")  # the person's pick wins over the owner
         self.app.mods["S3"]["seen"] -= 1000
-        self.assertIsNone(self.app.route("sample"))  # picked S3 gone too: queued again, never S2
-        os.environ["DP_DEFAULT_SESSION"] = "S2"[:1] + "2"  # a prefix works ("3c943f60")
-        try:
-            self.assertEqual(self.app.route("sample"), "S2")
-        finally:
-            os.environ.pop("DP_DEFAULT_SESSION", None)
+        self.assertEqual(self.app.route("sample"), "S1")  # pick gone: the owner
+        self.app.mods["S1"]["seen"] -= 1000
+        self.assertIsNone(self.app.route("sample"))  # both gone: queued again, never S2 in the folder
+        self.app.hello("3c943f60-aaaa", "/elsewhere", "mod")
+        self.app.hello("3c943f61-bbbb", "/elsewhere", "mod")
+        for want, got in (("3c943f60", "3c943f60-aaaa"), ("3c943f6", None), ("3c94", None)):
+            os.environ["DP_DEFAULT_SESSION"] = want  # a prefix of 8+ that matches one live session
+            self.app._default_at = -1e9
+            self.assertEqual(self.app.route("sample"), got, want)
+        os.environ.pop("DP_DEFAULT_SESSION", None)
+        self.app._default_at = -1e9
 
     def test_session_names_come_from_job_state(self):
         jobs = Path(self.tmp) / "claude" / "jobs" / "abc"

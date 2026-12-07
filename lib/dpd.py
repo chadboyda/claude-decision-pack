@@ -100,6 +100,7 @@ class App:
         self.lock = threading.RLock()
         self.subs = {}          # project -> set of queue.Queue (SSE pages)
         self._names, self._names_at = {}, -1e9
+        self._default, self._default_at = None, -1e9
         self.monitors = {}      # session -> {"qs": [queue, oldest first], "cwd": str}
         self.mods = {}          # session -> {"seen": t, "cwd": str}
         self.first_seen = {}    # session -> first time any channel said hello
@@ -300,21 +301,35 @@ class App:
                     m["cwd"] = norm_cwd(cwd)
         self.changed.set()
 
+    def default_session(self):
+        """config.json's default_session (or $DP_DEFAULT_SESSION), read at most every 10 s. A config that does not
+        parse means no default, never a dead daemon thread."""
+        now = self.clock()
+        if now - self._default_at > 10:
+            try:
+                v = dp.setting("DP_DEFAULT_SESSION", "default_session")
+            except (SystemExit, Exception):
+                v = None
+            self._default, self._default_at = (str(v).strip() if v else None), now
+        return self._default
+
     def route_candidates(self, project):
-        """In order: the pack's owner session, the session picked on its page (local.route_session), then the
-        configured default_session (config or $DP_DEFAULT_SESSION). An id may be a prefix ("3c943f60")."""
+        """In order: the session picked on the pack's page (local.route_session: the person's explicit choice wins),
+        the pack's owner session, then the configured default session."""
         ps = self.pack(project)
         local = (ps.raw.get("local") if ps else None) or {}
-        return [x for x in (local.get("owner_session"), local.get("route_session"),
-                            dp.setting("DP_DEFAULT_SESSION", "default_session")) if x]
+        return [str(x) for x in (local.get("route_session"), local.get("owner_session"), self.default_session()) if x]
 
     def route(self, project):
-        """The first live session of route_candidates, else nobody: the answer stays queued and the page asks which
-        session should take it. Never the oldest session in the folder: that is often an unrelated background job."""
+        """The first live session of route_candidates, else nobody: the answer waits and the page asks which session
+        should take it. Never the oldest session in the folder: that is often an unrelated background job. An id may be
+        a prefix ("3c943f60") of 8 characters or more that matches exactly one live session."""
         live = self.live()
         for want in self.route_candidates(project):
-            hit = sorted(sid for sid in live if sid == want or sid.startswith(want))
-            if hit:
+            if want in live:
+                return want
+            hit = [sid for sid in live if len(want) >= 8 and sid.startswith(want)]
+            if len(hit) == 1:
                 return hit[0]
         return None
 

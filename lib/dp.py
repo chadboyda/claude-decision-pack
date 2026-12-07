@@ -1247,13 +1247,15 @@ def live_sessions():
 def set_route_session(project, sid):
     """The session the pack's page picked to take its answers (None clears it). Kept in pack.json, so the choice
     holds across browsers and daemon restarts."""
-    pk = load_pack(project)
-    loc = pk.setdefault("local", {})
-    if sid:
-        loc["route_session"] = sid
-    else:
-        loc.pop("route_session", None)
-    save_pack(pk)
+    pdir = pack_dir(project)
+    with store.pack_lock(pdir):  # read and write under one lock: a CLI write in between is never lost
+        pk = load_pack(project)
+        loc = pk.setdefault("local", {})
+        if sid:
+            loc["route_session"] = sid
+        else:
+            loc.pop("route_session", None)
+        write_json(pdir / "pack.json", pk)
 
 
 def adopt(session, cwd):

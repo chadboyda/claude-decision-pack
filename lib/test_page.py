@@ -267,7 +267,7 @@ class TestPage(unittest.TestCase):
             ctx.close()
 
     def test_no_session_listening_says_saved_not_sent(self):
-        """The last session went away: Send keeps the message queued, says it goes to Claude when a session opens
+        """The last session went away: Send keeps the message queued, says it waits for its session
         (never "Claude is on it"), and the Send button goes away until a session listens again."""
         ctx, pg = self.page(self.live, 390)
         try:
@@ -275,7 +275,7 @@ class TestPage(unittest.TestCase):
             pg.wait_for_selector("#sendbtn:not([hidden])", timeout=3000)
             pg.evaluate("window.DP_LISTENING = false")
             pg.locator("#sendbtn").click()
-            pg.wait_for_function("document.getElementById('sendtext').textContent.indexOf('as soon as a session opens') >= 0",
+            pg.wait_for_function("document.getElementById('sendtext').textContent.indexOf('waiting for its Claude session') >= 0",
                                  timeout=3000)
             self.assertNotIn("Claude is on it", pg.inner_text("#sendbar"))
             pg.wait_for_selector("#sendbtn", state="hidden", timeout=3000)

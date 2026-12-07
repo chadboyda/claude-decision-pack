@@ -459,8 +459,9 @@ function renderRoute(bar){
       function(){ S.sentNote = "That session is gone. Pick another."; loadRoute(); });
   };
 }
-/* No session listening right now: the daemon keeps the answer queued and pushes it the moment a session opens. */
-var QUEUED_NOTE = "Saved. It goes to Claude as soon as a session opens.";
+/* No session takes it right now: the daemon keeps the answer queued and pushes it once the owner session is back or
+   a session is picked (never to whichever session shares the folder). */
+var QUEUED_NOTE = "Saved. It waits until its Claude session is back, or you pick one.";
 function onSend(){
   var ds = unsent();
   if (!ds.length) return;
@@ -1102,7 +1103,7 @@ function render(){
   /* On the local server every saved answer is pushed to the listening session at once (no Send needed). */
   var live = S.canSend === "available";
   document.getElementById("sendtext").textContent = un.length ? (un.length + (un.length === 1 ? " answer " : " answers ") +
-    (live && window.DP_SERVER ? "sent to Claude" : "saved") + (live ? "" : (S.routeInfo && (S.routeInfo.sessions || []).length ? " · pick the session that takes them" : " · they go to Claude as soon as a session opens"))) : (S.sentNote || "");
+    (live && window.DP_SERVER ? "sent to Claude" : "saved") + (live ? "" : (S.routeInfo && (S.routeInfo.sessions || []).length ? " · pick the session that takes them" : " · waiting for its Claude session"))) : (S.sentNote || "");
   renderRoute(bar);
   var sb = document.getElementById("sendbtn");
   sb.hidden = !un.length || S.canSend !== "available";
