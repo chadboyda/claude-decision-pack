@@ -230,7 +230,7 @@ One template for every project. All content comes from db. The page source holds
 **Done without asking (collapsed).** One line each: what was done, the user's words, the date. Veto only, never re-answer.
 
 **Decision card** (`id="d-Q-2"`, `data-comment-target`, customAnchor `Q-2`). One card fits about one phone screen above the fold: question, pick, picture, buttons.
-1. Top row: id chip, undo chip ("Easy to undo" green / "Hard to undo" amber), deadline chip ("Goes with A Wed 6:00 PM EST" or "Needs your tap").
+1. Top row: id chip, undo chip ("Easy to undo" green / "Hard to undo" amber), deadline chip ("Goes with A Wed 6:00 PM EST" or "Needs your tap"). Once the card has an answer of any kind (a pick, a note alone, a point, "Show me more first") the deadline chip gives way to "Saved", or "Sent to Claude" once it is sent (on the local server, as soon as it saves while a session listens).
 2. Title: the question, 60 characters or fewer, in plain words.
 3. My pick, bold: "I recommend A: <why in one line>."
 4. If `history_check.result` is doubtful: "You said yes to B (keep the date) on Nov 4: '<quote>'. New fact: <new_fact> So I now pick A." and a "Keep my Nov 4 answer: B" button that saves `kind: yes_that_stands` with `choice_key: B`. Lint requires `quote_choice_key`, and `new_fact` when it is not my pick.

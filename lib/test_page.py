@@ -275,6 +275,46 @@ class TestPage(unittest.TestCase):
         finally:
             ctx.close()
 
+    def test_note_only_answer_replaces_needs_your_tap(self):
+        """L1880: a note alone is an answer. The card drops "Needs your tap" and, with a session listening on the local
+        server, says "Sent to Claude" as soon as the note saves. Other unanswered cards keep their chip."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            chips = lambda did: pg.locator("#d-%s .cardtop .chip" % did).all_inner_texts()
+            self.assertIn("Needs your tap", chips("Q-3"))
+            pg.locator("#d-Q-3 .notebtn").click()
+            pg.locator("#note-Q-3").fill("Ask Seann first")
+            pg.locator("#note-Q-3").blur()
+            pg.wait_for_function("window.DP_WRITES.some(function(w){ return w[0] === 'responses/Q-3'; })", timeout=3000)
+            pg.wait_for_function("!document.querySelector('#d-Q-3 .chip.tap')", timeout=3000)
+            self.assertIn("Sent to Claude", chips("Q-3"))
+            self.assertNotIn("Needs your tap", chips("Q-3"))
+            w = [x for x in pg.evaluate("window.DP_WRITES") if x[0] == "responses/Q-3"][-1][1]
+            self.assertEqual(w["note"], "Ask Seann first")
+            self.assertIsNone(w["choice_key"])
+            self.assertIn("Needs your tap", chips("Q-2"))
+            self.assertEqual(pg._errors, [])
+        finally:
+            ctx.close()
+
+    def test_answer_says_saved_when_no_session_listens(self):
+        """No session listening: the answer is saved and queued, so the chip says "Saved", never "Sent to Claude"."""
+        quiet = Path(self.tmp) / "quiet.html"
+        html = self.live.read_text()
+        self.assertIn("window.DP_LISTENING = true;", html)
+        quiet.write_text(html.replace("window.DP_LISTENING = true;", "window.DP_LISTENING = false;", 1))
+        ctx, pg = self.page(quiet, 1440)
+        try:
+            pg.locator("#d-Q-3 .notebtn").click()
+            pg.locator("#note-Q-3").fill("Later is fine")
+            pg.locator("#note-Q-3").blur()
+            pg.wait_for_function("!document.querySelector('#d-Q-3 .chip.tap')", timeout=3000)
+            texts = pg.locator("#d-Q-3 .cardtop .chip").all_inner_texts()
+            self.assertIn("Saved", texts)
+            self.assertNotIn("Sent to Claude", texts)
+        finally:
+            ctx.close()
+
     def test_comment_threads_show_as_pins(self):
         """A comment thread (its own, or one pushed over SSE with Claude's reply) shows as a pin; resolved ones go."""
         ctx, pg = self.page(self.live, 1440)
