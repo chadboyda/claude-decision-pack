@@ -681,6 +681,13 @@ function deadlineChip(d){
     return h("span", {"class":"chip", text:"Goes with " + d.default_key + " " + shortDue(tl(d, "default_at"))});
   return h("span", {"class":"chip tap", text:"Needs your tap"});
 }
+/* An answer of any kind (a pick, a note alone, a point on the picture, "Show me more first") replaces "Needs your tap".
+   On the local server the daemon hands every saved answer to a listening session by itself, so it is already sent. */
+function answerChip(r){
+  if (!r || !hasAnswer(r)) return null;
+  var sent = r.sent_at || (window.DP_SERVER && S.canSend === "available");
+  return h("span", {"class":"chip saved", text: sent ? "Sent to Claude" : "Saved"});
+}
 /* ---------- context, facts, light markdown ----------
    Card text is rendered as DOM nodes, never innerHTML. The markdown is the small set cards use:
    headings (## x, or a line in CAPITALS), lists (- x, 1. x), **bold**, `code` and bare links. */
@@ -844,10 +851,9 @@ function card(d){
   var head = h("div", {"class":"chead"}, h("div", {"class":"cardtop"},
     h("span", {"class":"chip id", text:d.id}),
     h("span", {"class":"chip " + ((recO.undo === "hard") ? "hard" : "easy"), text: recO.undo === "hard" ? "Hard to undo" : "Easy to undo"}),
-    isOpen(d) ? deadlineChip(d) : null,
+    isOpen(d) && !(r && hasAnswer(r)) ? deadlineChip(d) : null,
     d.status === "needs_material" ? h("span", {"class":"chip", text:"Getting you more first"}) : null,
-    r && !r.sent_at && hasAnswer(r) ? h("span", {"class":"chip saved", text:"Saved"}) : null,
-    r && r.sent_at ? h("span", {"class":"chip saved", text:"Sent"}) : null),
+    answerChip(r)),
     h("h2", {"class":"q", id:"q-" + d.id, text:d.title}));
   el.appendChild(head);
   if (!isOpen(d) && S.changing !== d.id) return decidedCard(d, el);
