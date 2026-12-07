@@ -361,6 +361,39 @@ class TestFreeTextAnswers(Base):
                         answered_at="2026-11-16T21:00:00Z", use_tw=False)
         self.assertEqual(res["status"], "open")
         self.assertIn("action", res)
+        d = dp.find(dp.load_pack("sample"), "Q-1")
+        self.assertNotIn("outcome", d)
+        self.assertFalse(d["mirrors"]["todo_watch"])
+        self.assertFalse(dp.outcome_but_open(d))
+
+    def test_pending_note_is_never_defaulted(self):
+        pack = dp.load_pack("sample")
+        d = dp.find(pack, "Q-1")
+        d.update(default_key=dp.recommended(d)["key"], default_at="2026-11-16T19:00:00Z",
+                 default_at_local="Mon Nov 16 2:00 PM EST", door="two_way", gate="none")
+        dp.save_pack(pack)
+        resp = [{"decision_id": "Q-1", "kind": "something_else", "note": "only for new buyers", "choice_key": None,
+                 "answered_at": "2026-11-16T20:00:00Z"}]
+        out = dp.apply_new("sample", resp, use_tw=False)
+        self.assertEqual(out["defaults"], [])
+        d = dp.find(dp.load_pack("sample"), "Q-1")
+        self.assertEqual(d["status"], "open")
+        self.assertTrue(d["awaiting_session"])
+        dp.resolve("sample", "Q-1", "decided", "Done", use_tw=False)
+        self.assertNotIn("awaiting_session", dp.find(dp.load_pack("sample"), "Q-1"))
+
+    def test_dropped_card_with_open_todo_watch_is_unclosed(self):
+        dp.resolve("sample", "Q-1", "dropped", "Not needed", use_tw=False)
+        pack = dp.load_pack("sample")
+        d = dp.find(pack, "Q-1")
+        d["mirrors"]["todo_watch"] = False
+        self.assertTrue(dp.is_unclosed(d, True))
+
+    def test_resolve_note_ignores_pick_labels(self):
+        dp.record("sample", "Q-1", "A", source="page", words="Option A label", answered_at="2026-11-16T20:00:00Z",
+                  use_tw=False)
+        dp.resolve("sample", "Q-1", "dropped", "Not needed", use_tw=False)
+        self.assertNotIn("read_from", dp.find(dp.load_pack("sample"), "Q-1")["outcome"])
 
     def test_sync_apply_and_preview_name_actions(self):
         resp = [{"decision_id": "Q-1", "kind": "something_else", "note": "drop this", "choice_key": None,

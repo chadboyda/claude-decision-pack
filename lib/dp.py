@@ -825,7 +825,14 @@ def record(project, did, choice_key=None, kind="pick", source="page", words="", 
     if intent == "drop":
         close_card(d, "dropped", f'Dropped, from your note "{words.strip()}"', answered_at, words.strip(), use_tw)
     elif kind == "something_else" and not stale and d.get("status") == "dropped":
-            d["status"] = "open"  # a new note on a dropped card asks for something: it is open again
+        # A new note on a dropped card asks for something: it is open again, with no outcome until it is resolved.
+        d["status"] = "open"
+        d.pop("outcome", None)
+        mirrors["todo_watch"] = False
+    if intent == "action" and d.get("status") == "open":
+        d["awaiting_session"] = True  # due() never defaults over a note the session has yet to act on
+    elif decided:
+        d.pop("awaiting_session", None)
     if source != "default":
         # A default is not an answer from the user. Leaving synced_answer_at alone means any page answer they
         # gave before the default still reads as new, on the page and in sync_plan, and wins.
@@ -846,6 +853,7 @@ def record(project, did, choice_key=None, kind="pick", source="page", words="", 
 def close_card(d, status, result, when, read_from=None, use_tw=True, opt=None, **extra):
     """Close a card as decided or dropped with an outcome the page shows, and close its Todo Watch item."""
     d["status"] = status
+    d.pop("awaiting_session", None)
     d["outcome"] = {"choice_key": opt["key"] if opt else None,
                     "label": opt.get("button") if opt else ("Dropped" if status == "dropped" else "As your note asked"),
                     "by": "user", "decided_at": when, "decided_at_local": fmt_local(when), "result": result, **extra}
@@ -872,7 +880,8 @@ def resolve(project, did, status, text, choice_key=None, use_tw=True):
     if choice_key and not opt:
         die(f"{did} has no option {choice_key}")
     rows = [r for r in read_log() if r.get("project") == project and r.get("id") == did]
-    note = next((r.get("words") for r in reversed(rows) if (r.get("words") or "").strip()), None)
+    note = next((r.get("words") for r in reversed(rows)
+                 if r.get("kind") in ACTION_KINDS and (r.get("words") or "").strip()), None)
     close_card(d, status, text.strip(), iso(now_utc()), note, use_tw, opt, resolved_by="session")
     mirrors = d["mirrors"]
     mirrors["log"] = mirrors.get("log") or bool(rows)
@@ -928,7 +937,7 @@ def due(pack, now=None, use_tw=True, responses=None, apply=True):
             synced.append(r["decision_id"])
         pack = load_pack(pack["project"])
     for d in decisions(pack):
-        if d.get("status") != "open":
+        if d.get("status") != "open" or d.get("awaiting_session"):
             continue
         if d.get("default_key") and defaultable(d) and d.get("default_at") and parse_iso(d["default_at"]) <= now:
             applied.append(d["id"])
@@ -1162,7 +1171,7 @@ def mirror_keys(local=False):
 
 def is_unclosed(d, local=False):
     """Decided, but a mirror (log, Todo Watch, and the page outside the local server) is still to do."""
-    return d.get("status") in ("decided", "defaulted") and \
+    return d.get("status") in CLOSED_STATUSES and \
         not all((d.get("mirrors") or {}).get(k) for k in mirror_keys(local))
 
 
