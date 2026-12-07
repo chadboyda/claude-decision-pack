@@ -859,7 +859,8 @@ def close_card(d, status, result, when, read_from=None, use_tw=True, opt=None, *
                     "by": "user", "decided_at": when, "decided_at_local": fmt_local(when), "result": result, **extra}
     if read_from:
         d["outcome"]["read_from"] = read_from
-    d.setdefault("mirrors", {})["todo_watch"] = tw_mirror(d, result, use_tw)
+    # Todo Watch wants the user's own words as evidence, so their note goes first.
+    d.setdefault("mirrors", {})["todo_watch"] = tw_mirror(d, read_from or result, use_tw)
 
 
 def tw_mirror(d, words, use_tw):
