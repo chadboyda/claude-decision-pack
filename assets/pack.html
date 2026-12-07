@@ -165,6 +165,8 @@ article.card.closed .q{font-size:1.05rem}
 .rchip button{min-width:40px;min-height:40px;border:0;background:transparent;border-radius:4px}
 .uploads{display:flex;gap:6px;flex-wrap:wrap}
 .uploads img{width:64px;height:48px;object-fit:cover;border-radius:4px;outline:1px solid var(--img-line);outline-offset:-1px}
+.upchip{display:inline-flex;align-items:center;gap:2px;padding:4px 0 4px 4px;border-radius:4px;background:var(--accent-soft)}
+.upchip button{min-width:40px;min-height:40px;border:0;background:transparent;border-radius:4px;font-size:1.1rem;line-height:1}
 .rowbtns{display:flex;flex-wrap:wrap;gap:8px}
 .rowbtns button,.rowbtns label.file{min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:4px;background:var(--surface);font-size:.88rem;display:inline-flex;align-items:center;cursor:pointer}
 .rowbtns label.file input{position:absolute;opacity:0;width:1px;height:1px}
@@ -195,13 +197,13 @@ section h2{font-size:1rem;margin:8px 0}
 .skel{height:220px;border-radius:12px;background:linear-gradient(90deg,var(--surface),var(--raised),var(--surface));background-size:200% 100%;animation:sk 1.4s infinite}
 @keyframes sk{to{background-position:-200% 0}}
 /* press: compact buttons shrink a touch; full-width option rows stay put and tint instead */
-.takeall,.alts button,.notebtn,.rowbtns button,.rowbtns label.file,.changebtn,.sendbar button,.seg button,.ptbtn,.cap button,.evbtn .o,.rchip button,.lb .bar button,.lb .bar a{transition-property:transform,border-color,background-color;transition-duration:.15s;transition-timing-function:var(--press)}
-.takeall:active,.alts button:active,.notebtn:active,.rowbtns button:active,.rowbtns label.file:active,.changebtn:active,.sendbar button:active,.seg button:active,.ptbtn:active,.cap button:active,.evbtn:active .o,.rchip button:active,.lb .bar button:active,.lb .bar a:active{transform:scale(.96)}
+.takeall,.alts button,.notebtn,.rowbtns button,.rowbtns label.file,.changebtn,.sendbar button,.seg button,.ptbtn,.cap button,.evbtn .o,.rchip button,.upchip button,.lb .bar button,.lb .bar a{transition-property:transform,border-color,background-color;transition-duration:.15s;transition-timing-function:var(--press)}
+.takeall:active,.alts button:active,.notebtn:active,.rowbtns button:active,.rowbtns label.file:active,.changebtn:active,.sendbar button:active,.seg button:active,.ptbtn:active,.cap button:active,.evbtn:active .o,.rchip button:active,.upchip button:active,.lb .bar button:active,.lb .bar a:active{transform:scale(.96)}
 /* enter: only the panel that was just opened, once (render rebuilds the DOM, so it is keyed in JS) */
 .in{animation:in .2s var(--press) both}
 @keyframes in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion:reduce){.skel,.in{animation:none}.evbtn svg,.opt,.takeall,.alts button,.notebtn,.rowbtns button,.rowbtns label.file,.changebtn,.sendbar button,.seg button,.ptbtn,.cap button,.evbtn .o,.rchip button,.lb .bar button,.lb .bar a{transition:none}
-  .takeall:active,.alts button:active,.notebtn:active,.rowbtns button:active,.rowbtns label.file:active,.changebtn:active,.sendbar button:active,.seg button:active,.ptbtn:active,.cap button:active,.evbtn:active .o,.rchip button:active,.lb .bar button:active,.lb .bar a:active{transform:none}}
+@media (prefers-reduced-motion:reduce){.skel,.in{animation:none}.evbtn svg,.opt,.takeall,.alts button,.notebtn,.rowbtns button,.rowbtns label.file,.changebtn,.sendbar button,.seg button,.ptbtn,.cap button,.evbtn .o,.rchip button,.upchip button,.lb .bar button,.lb .bar a{transition:none}
+  .takeall:active,.alts button:active,.notebtn:active,.rowbtns button:active,.rowbtns label.file:active,.changebtn:active,.sendbar button:active,.seg button:active,.ptbtn:active,.cap button:active,.evbtn:active .o,.rchip button:active,.upchip button:active,.lb .bar button:active,.lb .bar a:active{transform:none}}
 ::selection{background:var(--accent-soft);color:var(--fg)}
 
 /* send bar */
@@ -952,7 +954,12 @@ function noteBox(d){
       var rr = baseResp(d); rr.regions.splice(i, 1); save(d, {regions:rr.regions});
     }}}));
   }));
-  var ups = h("div", {"class":"uploads"}, (r.asset_ids||[]).map(function(id){ return h("img", {src:"/_blob/" + id, alt:"Your image"}); }));
+  var ids = r.asset_ids || [];
+  var ups = h("div", {"class":"uploads"}, ids.map(function(id, i){
+    var name = "image " + (i + 1) + (ids.length > 1 ? " of " + ids.length : "");
+    return h("span", {"class":"upchip"}, h("img", {src:"/_blob/" + id, alt:"Your " + name}),
+      h("button", {type:"button", "class":"rmimg", "aria-label":"Remove " + name, title:"Remove image", text:"×", on:{click:function(){ removeImage(d, id); }}}));
+  }));
   var file = S.assets ? h("label", {"class":"file"}, "Add image", h("input", {type:"file", accept:"image/*", on:{change:function(e){ var f = e.target.files[0]; if (f) upload(d, f); }}})) : null;
   var cmt = (S.comments || S.ca) ? h("button", {type:"button", text:"Comment on this", on:{click:function(e){
     var sel = (resp(d) && (resp(d).regions||[]).filter(function(g){ return g.callout_n; }).slice(-1)[0]);
@@ -962,6 +969,14 @@ function noteBox(d){
   return h("div", {"class":"note", id:"notebox-" + d.id},
     h("label", {"class":"sr", "for":"note-" + d.id, text:"Change it or tell me more"}), chips, ta, ups,
     h("div", {"class":"rowbtns"}, file, cmt));
+}
+/* Drops the image from the saved answer (a re-save), then keeps focus in the note box. */
+function removeImage(d, id){
+  var rr = baseResp(d);
+  var done = save(d, {asset_ids:rr.asset_ids.filter(function(x){ return x !== id; })});
+  var next = document.querySelector("#notebox-" + CSS.escape(d.id) + " .rmimg") || document.getElementById("note-" + d.id);
+  if (next) next.focus();
+  return done;
 }
 function upload(d, f){
   if (!S.assets || !f) return;
