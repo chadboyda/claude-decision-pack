@@ -197,8 +197,9 @@ class TestPage(unittest.TestCase):
             self.assertEqual(last["choice_key"], "B")
             self.assertEqual(last["regions"][0]["callout_n"], 3)
             self.assertTrue(pg.locator("#sendbar").is_visible())
-            self.assertIn("2 answers saved" if len({w[0] for w in pg.evaluate("window.DP_WRITES")}) > 1 else "1 answer saved",
-                          pg.inner_text("#sendbar"))
+            n = len({w[0] for w in pg.evaluate("window.DP_WRITES")})
+            pg.wait_for_function("document.getElementById('sendtext').textContent.indexOf('sent to Claude') >= 0", timeout=3000)
+            self.assertIn(f"{n} answers sent to Claude" if n > 1 else "1 answer sent to Claude", pg.inner_text("#sendbar"))
         finally:
             ctx.close()
 
@@ -259,15 +260,15 @@ class TestPage(unittest.TestCase):
             ctx.close()
 
     def test_no_session_listening_says_saved_not_sent(self):
-        """The last session went away: Send keeps the message queued, says Claude picks it up later (never "Claude is
-        on it"), and the Send button goes away until a session listens again."""
+        """The last session went away: Send keeps the message queued, says it goes to Claude when a session opens
+        (never "Claude is on it"), and the Send button goes away until a session listens again."""
         ctx, pg = self.page(self.live, 390)
         try:
             pg.locator("#d-Q-1 button.opt").nth(1).click()
             pg.wait_for_selector("#sendbtn:not([hidden])", timeout=3000)
             pg.evaluate("window.DP_LISTENING = false")
             pg.locator("#sendbtn").click()
-            pg.wait_for_function("document.getElementById('sendtext').textContent.indexOf('next time it checks') >= 0",
+            pg.wait_for_function("document.getElementById('sendtext').textContent.indexOf('as soon as a session opens') >= 0",
                                  timeout=3000)
             self.assertNotIn("Claude is on it", pg.inner_text("#sendbar"))
             pg.wait_for_selector("#sendbtn", state="hidden", timeout=3000)

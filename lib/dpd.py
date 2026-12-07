@@ -99,7 +99,7 @@ class App:
         self.clashes = []
         self.lock = threading.RLock()
         self.subs = {}          # project -> set of queue.Queue (SSE pages)
-        self.monitors = {}      # session -> {"qs": set, "cwd": str}
+        self.monitors = {}      # session -> {"qs": [queue, oldest first], "cwd": str}
         self.mods = {}          # session -> {"seen": t, "cwd": str}
         self.first_seen = {}    # session -> first time any channel said hello
         self.changed = threading.Event()
@@ -351,14 +351,16 @@ class App:
                 continue
             with self.lock:
                 mon = self.monitors.get(target)
-                qs = list(mon["qs"]) if mon else []
+                # One stream per session takes it (the newest), so a session with two (the plugin monitor and the
+                # mod's own) never gets the same answer twice.
+                qs = list(mon["qs"][-1:]) if mon else []
             if not qs:
                 continue  # the mod claims it after MOD_MIN_AGE
             got = self.queue.lease(m["id"], "monitor:" + target)
             if got:
                 text = self.message_text(got)
                 for q in qs:
-                    q.put(("message", {"id": got["id"], "text": text}))
+                    q.put(("message", {"id": got["id"], "project": got["project"], "text": text}))
 
     def summary(self):
         now = self.clock()
@@ -419,7 +421,8 @@ class App:
 
 
 def answer_words(r):
-    """'pick B', 'ok', 'needs material + note': how one answer reads in the line that wakes the session."""
+    """'pick B', 'ok', 'something else: "only new buyers"': how one answer reads in the line that wakes the session.
+    The choice comes first and any note is quoted, so the session sees what was asked without a sync."""
     if not r:
         return "(no answer stored)"
     kind, ck, note = r.get("kind"), r.get("choice_key"), (r.get("note") or "").strip()
@@ -431,13 +434,9 @@ def answer_words(r):
         w = KIND_WORDS[kind]
     else:
         w = "note" if note else ("pointed" if r.get("regions") else "answer")
-    intent = dp.note_intent(kind, note)
-    if intent and note:
-        # A free-text answer is an action item: quote the note so the session sees what was asked.
+    if note:
         q = note if len(note) <= 200 else note[:199] + "…"
-        w += f': "{q}"' + (" (reads as drop)" if intent == "drop" else "")
-    elif note and w != "note":
-        w += " + note"
+        w += f': "{q}"' + (" (reads as drop)" if dp.note_intent(kind, note) == "drop" else "")
     return w
 
 
@@ -859,8 +858,8 @@ class Handler(BaseHTTPRequestHandler):
         pid = int(pid) if str(pid).isdigit() else None
         with app.lock:
             app.first_seen.setdefault(sid, app.clock())
-            m = app.monitors.setdefault(sid, {"qs": set(), "cwd": None})
-            m["qs"].add(q)
+            m = app.monitors.setdefault(sid, {"qs": [], "cwd": None})
+            m["qs"].append(q)
             if cwd:
                 m["cwd"] = norm_cwd(cwd)
             if pid:
@@ -894,7 +893,8 @@ class Handler(BaseHTTPRequestHandler):
             with app.lock:
                 m = app.monitors.get(sid)
                 if m:
-                    m["qs"].discard(q)
+                    if q in m["qs"]:
+                        m["qs"].remove(q)
             app.changed.set()
 
 

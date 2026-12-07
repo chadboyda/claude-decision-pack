@@ -321,6 +321,32 @@ class TestFlow(DaemonCase):
         self.assertNotIn("act on Q-1, Q-2", text)
         self.assertEqual(dpd.answer_words({"kind": "material", "note": "the phone view"}), 'needs material: "the phone view"')
 
+    def test_mod_stream_gets_json_once_per_session(self):
+        """The hooks module's stream (Carat's pattern) gets each answer as JSON at once, with the note quoted; a
+        session with two streams (the plugin monitor too) gets it on one of them only."""
+        outs, stops, threads = [io.StringIO(), io.StringIO()], [threading.Event(), threading.Event()], []
+        for out, stop, jsonl in zip(outs, stops, (False, True)):
+            t = threading.Thread(target=daemon_ctl.monitor, kwargs={"out": out, "stop": stop, "sid": "S1",
+                                                                    "cwd": self.tmp, "jsonl": jsonl}, daemon=True)
+            t.start()
+            threads.append(t)
+            self.wait_for(lambda: len(self.app.monitors.get("S1", {}).get("qs") or []) == len(threads))
+        data = {"decision_id": "Q-1", "decision_version": 1, "kind": "pick", "choice_key": "B", "choice_label": "B",
+                "note": "only for new buyers", "regions": [], "asset_ids": [], "source": "page",
+                "answered_at": dp.iso(dp.now_utc()).replace("Z", ".000Z"), "sent_at": None}
+        self.req("PUT", "/api/p/sample/responses/Q-1", {"data": data}, self.page_headers())
+        line = self.wait_for(lambda: outs[1].getvalue(), 5.0)
+        m = json.loads(line.strip())
+        self.assertEqual(m["project"], "sample")
+        self.assertTrue(m["id"].startswith("m_"))
+        self.assertIn('Q-1 pick B: "only for new buyers"', m["text"])
+        self.assertTrue(self.app.queue.pending())  # printing is not delivery: the module acks once the prompt is in
+        self.assertIsNone(self.app.queue.ack(m["id"], "mod"))
+        self.wait_for(lambda: not self.app.queue.pending(), 3.0)
+        self.assertEqual(outs[0].getvalue(), "")  # the older stream did not get it too
+        for s in stops:
+            s.set()
+
     def test_routing_owner_then_cwd(self):
         self.answer()
         self.assertIsNone(self.app.route("sample"))  # nobody listening: stays queued

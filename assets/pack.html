@@ -424,11 +424,13 @@ function recheckSend(force){
   }, function(){ S.checkingSend = false; });
 }
 document.addEventListener("visibilitychange", function(){ if (document.visibilityState === "visible" && unsent().length) recheckSend(true); });
+/* No session listening right now: the daemon keeps the answer queued and pushes it the moment a session opens. */
+var QUEUED_NOTE = "Saved. It goes to Claude as soon as a session opens.";
 function onSend(){
   var ds = unsent();
   if (!ds.length) return;
   if (S.canSend !== "available" || !S.comments || !S.sendAnchor){
-    S.sentNote = "Saved. Claude picks these up next time it checks."; render(); return;
+    S.sentNote = QUEUED_NOTE; render(); return;
   }
   var p;
   try { p = S.comments.sendToClaude({anchor:S.sendAnchor, text:sendText()}); } catch(e){ p = Promise.reject(e); }
@@ -444,7 +446,7 @@ function onSend(){
     render();
   }, function(e){
     S.sentNote = (e && e.code === "consent_required") ? "Not sent: allow commenting for this page, then press Send again." :
-      "Saved. Claude picks these up next time it checks.";
+      QUEUED_NOTE;
     if (e && (e.code === "claude_unavailable" || e.code === "forbidden")){ S.canSend = "unknown"; S.sendCheckedAt = 0; }
     render();
     recheckSend(true);
@@ -1062,8 +1064,10 @@ function render(){
   var un = unsent();
   var bar = document.getElementById("sendbar");
   bar.hidden = S.readOnly || (!un.length && !S.sentNote);
-  document.getElementById("sendtext").textContent = un.length ? (un.length + (un.length === 1 ? " answer saved" : " answers saved")) +
-    (S.canSend === "available" ? "" : " · Claude picks these up next time it checks") : (S.sentNote || "");
+  /* On the local server every saved answer is pushed to the listening session at once (no Send needed). */
+  var live = S.canSend === "available";
+  document.getElementById("sendtext").textContent = un.length ? (un.length + (un.length === 1 ? " answer " : " answers ") +
+    (live && window.DP_SERVER ? "sent to Claude" : "saved") + (live ? "" : " · they go to Claude as soon as a session opens")) : (S.sentNote || "");
   var sb = document.getElementById("sendbtn");
   sb.hidden = !un.length || S.canSend !== "available";
   if (un.length && S.canSend !== "available") recheckSend(false);

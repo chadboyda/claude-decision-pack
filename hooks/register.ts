@@ -4,12 +4,14 @@ import type { On } from 'claude-code'
  * decision-pack's mod half.
  *
  * The local daemon (lib/dpd.py, started by the SessionStart hook through `decision-pack ensure`) serves every pack at
- * http://127.0.0.1:47851/p/<project>/ and queues the page's answers for a session. The plugin monitor
- * (monitors/monitors.json, `decision-pack monitor`) is the primary channel: it prints one line per message, which
- * wakes the session. This module:
+ * http://127.0.0.1:47851/p/<project>/ and queues the page's answers for a session. This module is the primary
+ * channel, the way Carat delivers notes: it spawns `decision-pack monitor --jsonl` for this session, which holds the
+ * daemon's stream open, and submits each answer as a prompt the moment it is saved (it runs once the session is
+ * idle). The plugin monitor (monitors/monitors.json) is the same stream for sessions without this module; the
+ * daemon hands each message to one stream per session, never both. This module also:
  *   - shows the open decisions under the prompt ("3 open · next due 5:00 PM EST · 1 not closed"); UI only;
  *   - answers `/decision-pack [status | open <p> | poll | sync <p> | due | local <p>]`;
- *   - is the fallback channel. Every 5 s it reads ~/.claude/decision-pack/summary.json (the daemon rewrites it every
+ *   - is the fallback channel too. Every 5 s it reads ~/.claude/decision-pack/summary.json (the daemon rewrites it every
  *     2 s); when a message routed to this session has waited 30 s with no monitor ack, it claims it
  *     (`ctl msg-claim`), submits it as the user's next prompt, and acks it handed (or the exact error). A message this
  *     process already submitted is never submitted again: after a lost ack only the ack is resent;
@@ -28,8 +30,9 @@ const TAG = /^\[dp:([A-Za-z0-9._-]+):(m_[0-9a-f]+)\]/
 type Summary = { updated_at?: number; msgq?: Record<string, { n: number; oldest: number }> }
 type Msg = { id: string; project: string; text: string }
 
-const st = { sid: '', summaryPath: '', lastEnsure: 0, delivering: false, interactive: true }
+const st = { sid: '', summaryPath: '', lastEnsure: 0, delivering: false, interactive: true, streaming: false }
 const outcomes = new Map<string, string[]>()
+const inFlight = new Set<string>() // submitted, prompt not yet in: the stream and the 30 s claim never both submit it
 const turnToMsg = new Map<string, string>()
 
 async function dp($: any, args: string[], timeoutMs = 20_000): Promise<{ ok: boolean; out: string }> {
@@ -64,25 +67,69 @@ async function deliver($: any): Promise<void> {
     } catch {
       return
     }
-    for (const m of got) {
-      const done = outcomes.get(m.id)
-      if (done) {
-        await ack($, m.id, done) // handed out again because the daemon never got the ack: never submit it twice
-        continue
-      }
-      let err = ''
-      try {
-        await $.prompt.submit({ text: m.text, asUser: true })
-      } catch (e) {
-        err = e instanceof Error ? e.message : String(e)
-      }
-      const args = err ? ['--error', err.slice(0, 200)] : ['--handed']
-      outcomes.set(m.id, args)
-      await ack($, m.id, args)
-    }
+    for (const m of got) await submit($, m)
   } finally {
     st.delivering = false
   }
+}
+
+/** Submit one message as the user's next prompt, once: a message this process already submitted only gets its ack. */
+async function submit($: any, m: Msg): Promise<void> {
+  const done = outcomes.get(m.id)
+  if (done) return ack($, m.id, done)
+  if (inFlight.has(m.id)) return
+  inFlight.add(m.id)
+  let err = ''
+  try {
+    await $.prompt.submit({ text: m.text, asUser: true })
+  } catch (e) {
+    err = e instanceof Error ? e.message : String(e)
+  }
+  const args = err ? ['--error', err.slice(0, 200)] : ['--handed']
+  outcomes.set(m.id, args)
+  inFlight.delete(m.id)
+  await ack($, m.id, args)
+}
+
+/**
+ * The live channel (Carat's pattern): a long-lived `decision-pack monitor --jsonl` for this session. Each line is
+ * one message, submitted at once. The ack here (handed, or the submit error) is the only one: the stream does not ack
+ * what it prints. If the stream ends, it is started again after a short wait.
+ */
+async function stream($: any, cwd: string): Promise<void> {
+  if (st.streaming) return
+  st.streaming = true
+  // The hook environment carries CLAUDE_PID, so the stream stops when this Claude does instead of staying behind.
+  const proc = $.process.spawn({
+    argv: ['python3', '-I', `${$.plugin.root}/lib/dp.py`, 'monitor', '--session', st.sid, '--cwd', cwd, '--jsonl'],
+    env: await $.process.hookEnv(),
+  })
+  let pending = ''
+  void (async () => {
+    try {
+      for await (const piece of proc) {
+        if (piece.stream === 'stderr') continue
+        pending += piece.text
+        const lines = pending.split('\n')
+        pending = lines.pop() ?? ''
+        for (const line of lines) {
+          if (!line.trim()) continue
+          let m: { id?: string; project?: string; text?: string }
+          try {
+            m = JSON.parse(line)
+          } catch {
+            continue
+          }
+          if (m.id && m.project && m.text) void submit($, { id: m.id, project: m.project, text: `[dp:${m.project}:${m.id}] ${m.text}` })
+        }
+      }
+    } catch (err) {
+      $.ui.log(`decision-pack: answer stream stopped (${err instanceof Error ? err.message : String(err)})`, { to: 'debug' })
+    } finally {
+      st.streaming = false
+      $.clock.after(5_000, () => void stream($, cwd))
+    }
+  })()
 }
 
 async function poll($: any): Promise<void> {
@@ -135,6 +182,7 @@ export function register(on: On) {
         void dp($, ['ctl', 'hello', '--session', st.sid])
       })
       void dp($, ['ctl', 'hello', '--session', st.sid])
+      void stream($, await $.session.cwd())
     }
     return next(e)
   })

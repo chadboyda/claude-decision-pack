@@ -52,7 +52,7 @@ once when the CLI posts `/internal/changed` after a write) and pushes changed ca
 
 ## How answers reach Claude
 1. The page saves the answer to `store/responses/` first; the daemon then queues it. Answers from one pack batch into
-   one message that waits 20 s for more clicks (60 s at most). Send to Claude flushes the batch at once; a region
+   one message that waits 2 s for more clicks (60 s at most). Send to Claude flushes the batch at once; a region
    comment goes at once.
 2. Routing: the pack's `local.owner_session` when it is live, else the oldest live session whose cwd is the pack's
    `local.cwd`, else it waits. A later session starting in that cwd takes the pack over (SessionStart hook). A

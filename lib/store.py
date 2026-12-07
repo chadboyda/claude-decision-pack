@@ -38,7 +38,7 @@ ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 TEXT_CAPS = {"note": 8000, "choice_label": 300, "answered_at": 40, "answered_at_local": 60, "sent_at": 40,
              "source": 20, "choice_key": 8, "decision_id": 64, "answered_by": 64}
-ANSWER_DEBOUNCE = 20.0     # a page answer waits this long for more answers before Claude is told (one batch)
+ANSWER_DEBOUNCE = 2.0      # a page answer waits this long for more clicks before Claude is told (one batch), then goes live
 ANSWER_MAX_WAIT = 60.0     # ...but never longer than this after the first one
 LEASE_S = 60.0
 MAX_ATTEMPTS = 5

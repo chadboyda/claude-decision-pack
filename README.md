@@ -123,7 +123,7 @@ nothing to add to settings.json.
 
 ## How answers reach the session
 The page saves each answer to `<project>/store/responses/` through the daemon. The daemon batches a
-pack's answers (20 s after the last click; Send to Claude goes at once) and hands the batch to the
+pack's answers (2 s after the last click; Send to Claude goes at once) and hands the batch to the
 pack's owner session, or the oldest live session in the pack's cwd. The plugin monitor prints one
 line, which wakes the session: `[decision-pack price-first-flow] 3 new answers (Q-4 pick B, Q-7 ok,
 Q-9 note) — run: decision-pack sync price-first-flow`. If no monitor takes it within 30 s, the hooks
