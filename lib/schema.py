@@ -14,6 +14,8 @@ KINDS = ("real_ui", "mock", "pair", "diagram", "chart", "output", "fact_strip")
 WIDTHS = (1440, 390)
 HISTORY_RESULTS = ("none", "doubtful")
 KEYS = ("A", "B", "C")
+# Card context, shown on the card without a click: why it is here, what happens now and after my pick, the risk.
+CONTEXT_MAX = {"why_here": 200, "today": 200, "after": 200, "risk": 160, "how_often": 120, "examples": 120}
 
 DECISION_REQUIRED = ("id", "order", "version", "title", "bluf", "options", "door", "cost_of_wait",
                      "history_check", "status")
@@ -98,6 +100,30 @@ def validate_decision(d, where):
     _maxlen(errs, f"{where}.impact", d.get("impact"), 200)
     _maxlen(errs, f"{where}.unknowns", d.get("unknowns"), 200)
     _maxlen(errs, f"{where}.standing_rule", d.get("standing_rule"), 200)
+    _maxlen(errs, f"{where}.context_md", d.get("context_md"), 1500)
+    _maxlen(errs, f"{where}.details_summary", d.get("details_summary"), 90)
+    ctx = d.get("context")
+    if ctx is not None:
+        if not isinstance(ctx, dict):
+            errs.append(f"{where}.context: must be an object")
+        else:
+            for k in ctx:
+                if k not in CONTEXT_MAX:
+                    errs.append(f"{where}.context.{k}: unknown field (use {', '.join(CONTEXT_MAX)})")
+            for k, n in CONTEXT_MAX.items():
+                if k == "examples":
+                    ex = ctx.get(k)
+                    if ex is None:
+                        continue
+                    if not (isinstance(ex, list) and len(ex) <= 3 and all(_str(x) for x in ex)):
+                        errs.append(f"{where}.context.examples: must be a list of up to 3 strings")
+                    else:
+                        for i, x in enumerate(ex):
+                            _maxlen(errs, f"{where}.context.examples[{i}]", x, n)
+                elif ctx.get(k) is not None and not _str(ctx.get(k)):
+                    errs.append(f"{where}.context.{k}: must be a string")
+                else:
+                    _maxlen(errs, f"{where}.context.{k}", ctx.get(k), n)
     if d.get("standing_rule") is not None and not _str(d.get("standing_rule")):
         errs.append(f"{where}.standing_rule: must be a string or null")
     if "door" in d and d["door"] not in DOORS:

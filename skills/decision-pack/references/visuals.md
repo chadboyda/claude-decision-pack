@@ -33,6 +33,8 @@ Gated cards (checkout, pricing, new visuals, sign-in) need a before/after pair a
 
 ## Sizes
 - 1440 first, then 390. A UI card needs both widths for each role.
+- Crop to content. Diagrams, mocks, pairs and fact strips are shot at a fixed viewport, so most of the frame is blank canvas the card then has to show. Pass `--trim` to `shoot` and `pair`, or run `decision-pack trim <image>...` after: it cuts runs of identical rows and columns down to 32 px, keeps the content's scale, and moves callout boxes in every pack that uses the shot. Lint warns when such a shot is over 40% blank. Never trim a `real_ui` shot (its spacing is the design) or a `chart` (cutting rows changes bar lengths).
+- A before/after pair at 390 sits side by side and stays readable in the card; the 1440 pair is stacked and shrinks. The card opens a pair-only card on its 390 pair, so make both.
 - `decision-pack shrink` keeps 1440 CSS px wide at DPR 1 and stays under 600 KB. Flat UI and diagrams become a 256-color PNG; photographic shots (gradient heroes, photos, art) become a progressive JPEG so gradients do not band. It prints the output path, which may now end in `.jpg`, and repoints pack shots that used the old path. Shrink last, after `mark` and `pair`, and Read the shrunk file. Crop tall pages to the part that matters (`--crop-height`).
 
 ## Looks like prod (checklist)
