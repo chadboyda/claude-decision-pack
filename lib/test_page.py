@@ -374,6 +374,25 @@ class TestPage(unittest.TestCase):
         finally:
             ctx.close()
 
+    def test_dropped_card_shows_closed(self):
+        """A card the session closes as dropped (from a "drop this" note) leaves the open list and says Dropped."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("""(function(){ var es = window.DP_ES[window.DP_ES.length - 1];
+              var d = JSON.parse(JSON.stringify(window.DP_SEED.decisions[0]));
+              d.status = "dropped"; d.outcome = {choice_key:null, label:"Dropped", by:"user", result:"No owner rule for now.",
+                read_from:"drop this", decided_at:"2026-12-07T22:27:00Z", decided_at_local:"Mon Dec 7 4:27 PM CST"};
+              d.synced_answer_at = "2026-12-07T22:27:00Z";
+              es.emit("decision", {id:d.id, version:2, data:d}, 7); })()""")
+            pg.wait_for_function("document.querySelectorAll('article.card.open').length === 2", timeout=3000)
+            txt = pg.inner_text("#d-Q-1")
+            self.assertIn("Dropped · Mon Dec 7 4:27 PM CST · by you", txt)
+            self.assertIn("No owner rule for now.", txt)
+            self.assertIn("Your note: \u201cdrop this\u201d", txt)
+            self.assertEqual(pg.locator('#strip a[href="#d-Q-1"] .dot.moot').count(), 1)
+        finally:
+            ctx.close()
+
     def test_sse_reconnect_takes_a_fresh_snapshot(self):
         ctx, pg = self.page(self.live, 390)
         try:

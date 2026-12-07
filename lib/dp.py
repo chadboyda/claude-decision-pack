@@ -32,6 +32,8 @@ TEMPLATE = PLUGIN / "assets" / "pack.html"
 VENDOR = HERE / "vendor"
 TEMPLATE_VERSION = "0.1.0"
 USER_SOURCES = ("page", "todo-watch", "chat", "comment", "default")
+RESOLVE_STATUSES = ("decided", "dropped")
+CLOSED_STATUSES = ("decided", "defaulted", "dropped")  # counted as closed (moot cards are counted nowhere)
 UI_KINDS = ("real_ui", "mock", "pair")
 # Shots made by us, where blank canvas carries no meaning: trim them. A real UI shot keeps its spacing, and a
 # chart keeps its axes (cutting rows would change bar lengths).
@@ -731,6 +733,48 @@ def page_update_file(pack, d):
     return p
 
 
+# A "Something else…" note this short and this plain closes the card as dropped by itself; anything else is an
+# action item for the session, which closes the card with `resolve` once it has acted.
+DROP_NOTE = re.compile(
+    r"(?:please |just |ok |okay )*(?:"
+    r"(?:drop|skip|kill|scrap|cancel|ignore)(?: (?:this|it|that))?(?: (?:one|card|question|for now))*"
+    r"|(?:this is |it's |its )?(?:not needed|no longer needed|not necessary|unnecessary)(?: anymore| now)?"
+    r"|(?:we |i )?(?:don't|dont|do not) need (?:this|it|that)(?: anymore| now)?"
+    r"|never ?mind|nvm|n/?a)")
+
+
+def reads_as_drop(note):
+    """True when a free-text note plainly means drop the card ("drop this", "skip", "not needed")."""
+    t = " ".join(re.sub(r"[.!,;:?]+", " ", (note or "").lower().replace("\u2019", "'")).split())
+    return bool(t) and bool(DROP_NOTE.fullmatch(t))
+
+
+ACTION_KINDS = ("something_else", "material")
+
+
+def note_intent(kind, note):
+    """What a free-text answer asks of the session: "drop" (a plain drop note closes the card by itself), "action"
+    (act on it, then resolve), or None (not a free-text answer)."""
+    if kind == "something_else" and reads_as_drop(note):
+        return "drop"
+    return "action" if kind in ACTION_KINDS else None
+
+
+def resolve_hint(project, did="<id>", outcome="<what you did>"):
+    return f'decision-pack resolve {project} {did} --status decided|dropped --outcome "{outcome}"'
+
+
+def answer_action(project, did, kind, words):
+    """What the session must do with a free-text answer, quoting the note. None when nothing is left to do."""
+    if note_intent(kind, words) != "action":
+        return None
+    q = f' "{words.strip()}"' if (words or "").strip() else ""
+    close = resolve_hint(project, did)
+    if kind == "material":
+        return f"{did} show me more first{q}: build it, add the new version and publish; or close it: {close}"
+    return f"{did} something else{q}: act on the note, then close the card: {close}"
+
+
 def record(project, did, choice_key=None, kind="pick", source="page", words="", regions=None, asset_ids=None,
            answered_at=None, standing=None, decision_version=None, use_tw=True, standing_when_decided=False):
     if source not in USER_SOURCES:
@@ -774,10 +818,21 @@ def record(project, did, choice_key=None, kind="pick", source="page", words="", 
         d["outcome"] = {"choice_key": choice_key, "label": opt.get("button") if opt else "Earlier answer stands",
                         "by": "default" if source == "default" else "user", "decided_at": answered_at,
                         "decided_at_local": fmt_local(answered_at), "result": (d.get("outcome") or {}).get("result")}
-        mirrors["todo_watch"] = close_tw(d, words or (opt or {}).get("button") or kind) if use_tw else \
-            not (d.get("todo_watch") or {}).get("ledger")
+        mirrors["todo_watch"] = tw_mirror(d, words or (opt or {}).get("button") or kind, use_tw)
     elif kind == "material":
         d["status"] = "needs_material"
+    intent = None if stale else note_intent(kind, words)
+    if intent == "drop":
+        close_card(d, "dropped", f'Dropped, from your note "{words.strip()}"', answered_at, words.strip(), use_tw)
+    elif kind == "something_else" and not stale and d.get("status") == "dropped":
+        # A new note on a dropped card asks for something: it is open again, with no outcome until it is resolved.
+        d["status"] = "open"
+        d.pop("outcome", None)
+        mirrors["todo_watch"] = False
+    if intent == "action" and d.get("status") == "open":
+        d["awaiting_session"] = True  # due() never defaults over a note the session has yet to act on
+    elif decided:
+        d.pop("awaiting_session", None)
     if source != "default":
         # A default is not an answer from the user. Leaving synced_answer_at alone means any page answer they
         # gave before the default still reads as new, on the page and in sync_plan, and wins.
@@ -787,7 +842,58 @@ def record(project, did, choice_key=None, kind="pick", source="page", words="", 
     mirrors["page"] = bool(pack.get("local"))
     save_pack(pack)
     upd = page_update_file(pack, d)
-    return {"row": row, "status": d["status"], "page_update": str(upd), "stale": stale}
+    res = {"row": row, "status": d["status"], "page_update": str(upd), "stale": stale}
+    if intent == "drop":
+        res["read_as"] = f'dropped: read from the note "{words.strip()}"'
+    elif intent == "action":
+        res["action"] = answer_action(project, did, kind, words)
+    return res
+
+
+def close_card(d, status, result, when, read_from=None, use_tw=True, opt=None, **extra):
+    """Close a card as decided or dropped with an outcome the page shows, and close its Todo Watch item."""
+    d["status"] = status
+    d.pop("awaiting_session", None)
+    d["outcome"] = {"choice_key": opt["key"] if opt else None,
+                    "label": opt.get("button") if opt else ("Dropped" if status == "dropped" else "As your note asked"),
+                    "by": "user", "decided_at": when, "decided_at_local": fmt_local(when), "result": result, **extra}
+    if read_from:
+        d["outcome"]["read_from"] = read_from
+    d.setdefault("mirrors", {})["todo_watch"] = tw_mirror(d, result, use_tw)
+
+
+def tw_mirror(d, words, use_tw):
+    """The todo_watch mirror after a close: done when Todo Watch took it, or when there is nothing to close."""
+    return close_tw(d, words) if use_tw else not (d.get("todo_watch") or {}).get("ledger")
+
+
+def resolve(project, did, status, text, choice_key=None, use_tw=True):
+    """The session closes a card with what it made of a free-text answer: decided (optionally with an option) or
+    dropped, with the outcome text the page shows. The user's own words are already in the log from record."""
+    if status not in RESOLVE_STATUSES:
+        die(f"status must be one of {', '.join(RESOLVE_STATUSES)}", 2)
+    if not (text or "").strip():
+        die("an outcome text is required: it is what the page shows on the closed card", 2)
+    pack = load_pack(project)
+    d = find(pack, did)
+    opt = option(d, choice_key) if choice_key else None
+    if choice_key and not opt:
+        die(f"{did} has no option {choice_key}")
+    rows = [r for r in read_log() if r.get("project") == project and r.get("id") == did]
+    note = next((r.get("words") for r in reversed(rows)
+                 if r.get("kind") in ACTION_KINDS and (r.get("words") or "").strip()), None)
+    close_card(d, status, text.strip(), iso(now_utc()), note, use_tw, opt, resolved_by="session")
+    mirrors = d["mirrors"]
+    mirrors["log"] = mirrors.get("log") or bool(rows)
+    mirrors["page"] = bool(pack.get("local"))
+    save_pack(pack)
+    upd = page_update_file(pack, d)
+    return {"id": did, "status": status, "outcome": d["outcome"], "page_update": str(upd)}
+
+
+def outcome_but_open(d):
+    """A card with an outcome text whose status never closed (the old outcome command on a free-text answer)."""
+    return is_open(d) and bool((d.get("outcome") or {}).get("result"))
 
 
 def close_tw(d, words):
@@ -831,7 +937,7 @@ def due(pack, now=None, use_tw=True, responses=None, apply=True):
             synced.append(r["decision_id"])
         pack = load_pack(pack["project"])
     for d in decisions(pack):
-        if d.get("status") != "open":
+        if d.get("status") != "open" or d.get("awaiting_session"):
             continue
         if d.get("default_key") and defaultable(d) and d.get("default_at") and parse_iso(d["default_at"]) <= now:
             applied.append(d["id"])
@@ -1065,7 +1171,7 @@ def mirror_keys(local=False):
 
 def is_unclosed(d, local=False):
     """Decided, but a mirror (log, Todo Watch, and the page outside the local server) is still to do."""
-    return d.get("status") in ("decided", "defaulted") and \
+    return d.get("status") in CLOSED_STATUSES and \
         not all((d.get("mirrors") or {}).get(k) for k in mirror_keys(local))
 
 
@@ -1212,7 +1318,7 @@ def status_summary():
                         next_due = t
                 if d.get("door") == "one_way" and d.get("sent_at") and now - parse_iso(d["sent_at"]) > dt.timedelta(hours=24):
                     stuck.append(d["id"])
-            elif d.get("status") in ("decided", "defaulted"):
+            elif d.get("status") in CLOSED_STATUSES:
                 n_dec += 1
                 not_closed += is_unclosed(d, bool(pk.get("local")))
     bits = [f"{n_open} open"]
@@ -1730,12 +1836,24 @@ def cmd_mirrored(a):
 
 
 def cmd_outcome(a):
+    if a.status:
+        res = resolve(a.project, a.id, a.status, a.text, choice_key=a.choice, use_tw=not a.no_tw)
+        print(res["page_update"])
+        return
     pack = load_pack(a.project)
     d = find(pack, a.id)
     d["outcome"] = dict(d.get("outcome") or {}, result=a.text)
     d.setdefault("mirrors", {})["page"] = bool(pack.get("local"))
     save_pack(pack)
     print(page_update_file(pack, d))
+    if is_open(d):
+        print(f"{a.id} is still {d['status']}: an outcome alone does not close it. Close it: "
+              f"{resolve_hint(a.project, a.id, a.text)}", file=sys.stderr)
+
+
+def cmd_resolve(a):
+    res = resolve(a.project, a.id, a.status, a.outcome, choice_key=a.choice, use_tw=not a.no_tw)
+    print(json.dumps(res, indent=1, ensure_ascii=False))
 
 
 def cmd_due(a):
@@ -1788,6 +1906,9 @@ def cmd_status(a):
         print(f"- {pk['project']}: {o} open, {len(ds) - o} closed · {where}{q}")
         for d in ds:
             m = d.get("mirrors") or {}
+            if outcome_but_open(d):
+                print(f"    {d['id']} has an outcome but is still {d['status']}: "
+                      f"{resolve_hint(pk['project'], d['id'], d['outcome']['result'])}")
             if is_unclosed(d, bool(pk.get("local"))):
                 miss = [k for k in mirror_keys(bool(pk.get("local"))) if not m.get(k)]
                 print(f"    {d['id']} not closed: {', '.join(miss)}")
@@ -1819,9 +1940,29 @@ def apply_new(project, new, use_tw=True):
     out = [apply_response(project, r, use_tw=use_tw) for r in new]
     # The user's answers are recorded above, so defaults apply only to cards still open after them.
     d = due(load_pack(project), use_tw=use_tw, responses=[])
-    return {"recorded": [{"id": x["row"]["id"], "choice": x["row"]["choice_key"], "kind": x["row"]["kind"],
-                          "words": x["row"]["words"], "stale": x["stale"], "status": x["status"]} for x in out],
-            "defaults": d["lines"]}
+    recorded = []
+    for x in out:
+        rec = {"id": x["row"]["id"], "choice": x["row"]["choice_key"], "kind": x["row"]["kind"],
+               "words": x["row"]["words"], "stale": x["stale"], "status": x["status"]}
+        rec.update({k: x[k] for k in ("read_as", "action") if x.get(k)})
+        recorded.append(rec)
+    res = {"recorded": recorded, "defaults": d["lines"]}
+    actions = [x["action"] for x in out if x.get("action")]
+    if actions:
+        res["actions"] = actions
+    return res
+
+
+def preview_response(project, r):
+    """A new answer as sync (without --apply) prints it: what a free-text note will read as, or the action it asks."""
+    out = dict(r)
+    kind, note = r.get("kind"), (r.get("note") or "").strip()
+    intent = note_intent(kind, note)
+    if intent == "drop":
+        out["read_as"] = f'dropped: read from the note "{note}" (sync --apply closes it)'
+    elif intent == "action":
+        out["action"] = answer_action(project, r.get("decision_id"), kind, note)
+    return out
 
 
 def cmd_tw_link(a):
@@ -2112,7 +2253,7 @@ def cmd_sync(a):
     new = sync_plan(pack, store_responses(a.project))
     comments = [t for t in store.list_comments(pack_dir(a.project)) if not t.get("resolved")]
     if not a.apply:
-        print(json.dumps(new, indent=1, ensure_ascii=False))
+        print(json.dumps([preview_response(a.project, r) for r in new], indent=1, ensure_ascii=False))
         if new:
             print(f"next: decision-pack sync {a.project} --apply", file=sys.stderr)
         return
@@ -2271,8 +2412,15 @@ def main(argv=None):
     p = sub.add_parser("mirrored", help="mark a mirror done after the session ran its tool call")
     p.add_argument("project"); p.add_argument("id"); p.add_argument("what", choices=["log", "todo_watch", "page"])
     p.set_defaults(fn=cmd_mirrored)
-    p = sub.add_parser("outcome"); p.add_argument("project"); p.add_argument("id"); p.add_argument("text")
-    p.set_defaults(fn=cmd_outcome)
+    p = sub.add_parser("outcome", help="the result text on a card; --status decided|dropped also closes it")
+    p.add_argument("project"); p.add_argument("id"); p.add_argument("text")
+    p.add_argument("--status", choices=RESOLVE_STATUSES); p.add_argument("--choice")
+    p.add_argument("--no-tw", action="store_true"); p.set_defaults(fn=cmd_outcome)
+    p = sub.add_parser("resolve", help="close a card with what the session made of a free-text answer")
+    p.add_argument("project"); p.add_argument("id"); p.add_argument("--status", required=True, choices=RESOLVE_STATUSES)
+    p.add_argument("--outcome", required=True, help="what the page shows on the closed card")
+    p.add_argument("--choice", help="the option it comes to, when it is one of the card's options")
+    p.add_argument("--no-tw", action="store_true"); p.set_defaults(fn=cmd_resolve)
     p = sub.add_parser("due", help="past-due defaults; applies after reading the page (the local store, or --responses)")
     p.add_argument("project", nargs="?"); p.add_argument("--no-tw", action="store_true")
     p.add_argument("--responses", help="responses dir or file from ArtifactData query (required to apply)")

@@ -137,7 +137,7 @@ Source of truth on disk: `<home>/<project>/pack.json`. The db `decisions/<id>` d
         "ledger_rule_checked": {"type": ["string", "null"]},
         "todo_watch": {"type": "object", "properties": {
           "task": {"type": ["string", "null"]}, "ledger": {"type": ["string", "null"]}}},
-        "status": {"enum": ["open", "decided", "defaulted", "needs_material", "moot"]},
+        "status": {"enum": ["open", "decided", "defaulted", "needs_material", "moot", "dropped"]},
         "outcome": {"type": ["object", "null"], "properties": {
           "choice_key": {"type": "string"}, "label": {"type": "string"},
           "by": {"enum": ["user", "default"]}, "decided_at": {"type": "string"},
@@ -378,7 +378,8 @@ Runs on a Send to Claude wake-up, on a poll run that found new responses (8.2 st
 
 ### 8.8 Act
 - Pick or my pick: do it now, inside the project's existing gates (review, deploy rules, freezes). Then `decision-pack outcome <project> Q-2 "Done: tier saved, <link>"` and re-seed that card.
-- Something else / change it: revise the card in place, same id, `version + 1`, one final answer, no "update" callouts. Re-ask only if the change makes a new real choice.
+- Something else: an action item quoting the note. A plain drop note ("drop this", "skip", "not needed") sets `status: dropped` on record. Otherwise act, then `decision-pack resolve <project> Q-2 --status decided|dropped --outcome "<text>"`.
+- Change it: revise the card in place, same id, `version + 1`, one final answer, no "update" callouts. Re-ask only if the change makes a new real choice.
 - Show me more: `status: needs_material` (with Todo Watch: `tw task when '#N' --waiting-on-material "<thing>"`), build it, re-seed. The card returns when the shot lands.
 - Disagree but go: act, and log the concern in the row.
 - Tell the user in one chat line.
@@ -406,7 +407,7 @@ decision-pack/
     example-pack.md                 a text-only review section rewritten as a pack
   assets/pack.html                  the one page template
   bin/decision-pack                 #!/bin/sh wrapper: exec python3 -I "<plugin>/lib/dp.py" "$@"
-  lib/dp.py                         subcommands: init, check, add, shoot, mark, pair, crop, shrink, viewed, lint, render, seed, ingest, record, mirrored, outcome, due, status, sync-plan, tw-link, local, register, poll, sent, hook
+  lib/dp.py                         subcommands: init, check, add, shoot, mark, pair, crop, shrink, viewed, lint, render, seed, ingest, record, resolve, mirrored, outcome, due, status, sync-plan, tw-link, local, register, poll, sent, hook
   lib/schema.py                     pack.json validation (stdlib only)
   lib/vendor/                       shoot.py, annotate.py, _page.py (pinned)
   lib/test_dp.py, lib/test_page.py  unit and headless page tests (section 11)
