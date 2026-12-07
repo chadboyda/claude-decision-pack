@@ -307,6 +307,20 @@ class TestFlow(DaemonCase):
         ev = [e for e in store.read_events(dp.pack_dir("sample")) if e["type"] == "send"]
         self.assertEqual([e["status"] for e in ev], ["delivered", "answered"])
 
+    def test_free_text_answer_is_an_action_in_the_line(self):
+        """A "Something else…" note reaches the session quoted, with the command that closes the card."""
+        for did, note in (("Q-1", "use the old price"), ("Q-2", "drop this")):
+            data = {"decision_id": did, "decision_version": 1, "kind": "something_else", "choice_key": None,
+                    "choice_label": None, "note": note, "regions": [], "asset_ids": [], "source": "page",
+                    "answered_at": dp.iso(dp.now_utc()).replace("Z", ".000Z"), "sent_at": None}
+            self.assertEqual(self.req("PUT", f"/api/p/sample/responses/{did}", {"data": data}, self.page_headers())[0], 200)
+        text = self.app.message_text({"project": "sample", "kind": "answers", "payload": {"ids": ["Q-1", "Q-2"]}})
+        self.assertIn('Q-1 something else: "use the old price"', text)
+        self.assertIn('Q-2 something else: "drop this" (reads as drop)', text)
+        self.assertIn("act on Q-1 and close each: decision-pack resolve sample <id>", text)
+        self.assertNotIn("act on Q-1, Q-2", text)
+        self.assertEqual(dpd.answer_words({"kind": "material", "note": "the phone view"}), 'needs material: "the phone view"')
+
     def test_routing_owner_then_cwd(self):
         self.answer()
         self.assertIsNone(self.app.route("sample"))  # nobody listening: stays queued

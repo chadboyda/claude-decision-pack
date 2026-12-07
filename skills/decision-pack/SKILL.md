@@ -71,7 +71,7 @@ Say "ok" to take all my picks.
 A second nudge is the link only. Never restate the question.
 
 ### 9. Read back (`sync`)
-A monitor line wakes the session when answers land: `[decision-pack <project>] 3 new answers (Q-4 pick B, Q-7 ok, Q-9 note) — run: decision-pack sync <project>`. A Send to Claude press arrives the same way at once; a region comment arrives as `Comment on Q-3 shot before-1440 #c2: "…" — reply: decision-pack comment <project> <id> --reply "<text>"`. Also run it at session start (the SessionStart hook names packs with answers waiting), before any new ask, and when the user says "answered". Read `references/answers.md` first.
+A monitor line wakes the session when answers land: `[decision-pack <project>] 3 new answers (Q-4 pick B, Q-7 ok, Q-9 something else: "only new buyers") — run: decision-pack sync <project>; then act on Q-9 and close each: decision-pack resolve …`. A Send to Claude press arrives the same way at once; a region comment arrives as `Comment on Q-3 shot before-1440 #c2: "…" — reply: decision-pack comment <project> <id> --reply "<text>"`. Also run it at session start (the SessionStart hook names packs with answers waiting), before any new ask, and when the user says "answered". Read `references/answers.md` first.
 1. `decision-pack sync <project>` prints the new answers (newer than each card's `synced_answer_at`).
 2. `decision-pack sync <project> --apply` records each new answer once (log row, ledger line when the card has a `standing_rule`, Todo Watch close when configured), then applies any past-due default to cards still open. The page shows each card decided within a second; there is no page write to do.
 3. Read every uploaded image it lists (`store/assets/`) with the Read tool. Open region comment threads come back in `comments`; answer each with `decision-pack comment <project> <id> --reply "<text>"` (add `--resolve` when it is settled), and the page shows the reply on that thread's pin.
@@ -81,8 +81,9 @@ Chat answers: `decision-pack ingest <project> --text "<the user's words>" --appl
 
 ### 10. Act
 - Pick: do it now, inside the project's existing gates (review, deploy rules, freezes). Then `decision-pack outcome <project> <id> "Done: …"`; the page shows it by itself.
-- Something else / change it: revise the card in place, same id, `version + 1`, one final answer, no "update" callouts. Re-ask only if it is a new real choice.
-- Show me more: card goes to `needs_material`; build it, `decision-pack add` the new version, `publish` again.
+- Something else: the monitor line and `sync` quote the note as an action item. A plain "drop this", "skip" or "not needed" closes the card as dropped by itself (`read_as` in the sync output says what was read). Any other note: act on it, then close the card with `decision-pack resolve <project> <id> --status decided|dropped --outcome "<what you did>"` (add `--choice B` when it comes to one of the options). `outcome` alone never closes a card; `outcome … --status dropped` does. If the note asks a new real choice, revise the card in place instead (same id, `version + 1`).
+- Change it: revise the card in place, same id, `version + 1`, one final answer, no "update" callouts. Re-ask only if it is a new real choice.
+- Show me more: card goes to `needs_material` and the note comes as an action item; build it, `decision-pack add` the new version, `publish` again. If it turns out not to be needed, close it with `resolve`.
 - Disagree but go: act, and keep the user's concern in the log row.
 - Tell the user in one chat line.
 

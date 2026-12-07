@@ -303,6 +303,97 @@ class TestRecord(Base):
         self.assertTrue(dp.find(dp.load_pack("sample"), "Q-1")["mirrors"]["todo_watch"])
 
 
+class TestFreeTextAnswers(Base):
+    """A "Something else…" note or "Show me more first" is an action item, and the session can close the card."""
+
+    def test_drop_note_reads_as_dropped(self):
+        for note in ("drop this", "Drop this.", "skip", "not needed", "please drop it", "don\u2019t need this",
+                     "never mind", "skip for now"):
+            self.assertTrue(dp.reads_as_drop(note), note)
+        for note in ("", "drop the old tracking code", "remove it", "keep it but later", "skip the email, do the rest"):
+            self.assertFalse(dp.reads_as_drop(note), note)
+
+    def test_something_else_drop_closes_card(self):
+        res = dp.record("sample", "Q-1", None, kind="something_else", words="drop this",
+                        answered_at="2026-11-16T20:00:00Z", use_tw=False)
+        self.assertEqual(res["status"], "dropped")
+        self.assertIn('"drop this"', res["read_as"])
+        self.assertNotIn("action", res)
+        d = dp.find(dp.load_pack("sample"), "Q-1")
+        self.assertEqual(d["status"], "dropped")
+        self.assertEqual(d["outcome"]["read_from"], "drop this")
+        self.assertFalse(dp.is_open(d))
+        self.assertEqual(dp.schema.validate(dp.load_pack("sample")), [])
+
+    def test_something_else_note_is_action_item(self):
+        res = dp.record("sample", "Q-1", None, kind="something_else", words="only for new buyers",
+                        answered_at="2026-11-16T20:00:00Z", use_tw=False)
+        self.assertEqual(res["status"], "open")
+        self.assertIn('Q-1 something else "only for new buyers"', res["action"])
+        self.assertIn("decision-pack resolve sample Q-1", res["action"])
+        res = dp.record("sample", "Q-2", None, kind="material", words="show the phone view",
+                        answered_at="2026-11-16T20:00:00Z", use_tw=False)
+        self.assertEqual(res["status"], "needs_material")
+        self.assertIn('"show the phone view"', res["action"])
+
+    def test_resolve_closes_with_outcome(self):
+        dp.record("sample", "Q-1", None, kind="something_else", words="only for new buyers",
+                  answered_at="2026-11-16T20:00:00Z", use_tw=False)
+        res = dp.resolve("sample", "Q-1", "decided", "Done: new buyers only", use_tw=False)
+        d = dp.find(dp.load_pack("sample"), "Q-1")
+        self.assertEqual((res["status"], d["status"]), ("decided", "decided"))
+        self.assertEqual(d["outcome"]["result"], "Done: new buyers only")
+        self.assertEqual(d["outcome"]["read_from"], "only for new buyers")
+        self.assertTrue(d["mirrors"]["log"])
+        self.assertFalse(dp.is_unclosed(d, True))  # log and Todo Watch done; only an artifact export needs a page write
+        dp.resolve("sample", "Q-2", "dropped", "Not needed after all", use_tw=False)
+        d2 = dp.find(dp.load_pack("sample"), "Q-2")
+        self.assertEqual((d2["status"], d2["outcome"]["label"]), ("dropped", "Dropped"))
+        with self.assertRaises(SystemExit):
+            dp.resolve("sample", "Q-1", "open", "x", use_tw=False)
+        with self.assertRaises(SystemExit):
+            dp.resolve("sample", "Q-1", "decided", "x", choice_key="Z", use_tw=False)
+
+    def test_new_note_reopens_dropped_card(self):
+        dp.record("sample", "Q-1", None, kind="something_else", words="skip", answered_at="2026-11-16T20:00:00Z",
+                  use_tw=False)
+        res = dp.record("sample", "Q-1", None, kind="something_else", words="actually do it for Plus only",
+                        answered_at="2026-11-16T21:00:00Z", use_tw=False)
+        self.assertEqual(res["status"], "open")
+        self.assertIn("action", res)
+
+    def test_sync_apply_and_preview_name_actions(self):
+        resp = [{"decision_id": "Q-1", "kind": "something_else", "note": "drop this", "choice_key": None,
+                 "answered_at": "2026-11-16T20:00:00Z"},
+                {"decision_id": "Q-2", "kind": "something_else", "note": "use the old price",
+                 "choice_key": None, "answered_at": "2026-11-16T20:01:00Z"}]
+        prev = [dp.preview_response("sample", r) for r in resp]
+        self.assertIn("dropped", prev[0]["read_as"])
+        self.assertIn('"use the old price"', prev[1]["action"])
+        out = dp.apply_new("sample", dp.sync_plan(dp.load_pack("sample"), resp), use_tw=False)
+        by = {r["id"]: r for r in out["recorded"]}
+        self.assertEqual(by["Q-1"]["status"], "dropped")
+        self.assertIn('"drop this"', by["Q-1"]["read_as"])
+        self.assertEqual(by["Q-2"]["status"], "open")
+        self.assertEqual(out["actions"], [by["Q-2"]["action"]])
+
+    def test_outcome_cli_status_closes_and_warns_when_open(self):
+        run = lambda *a: subprocess.run([sys.executable, str(HERE / "dp.py"), *a], capture_output=True, text=True,
+                                        env=dict(os.environ))
+        r = run("outcome", "sample", "Q-1", "Dropped per note")
+        self.assertIn("still open", r.stderr)
+        self.assertTrue(dp.outcome_but_open(dp.find(dp.load_pack("sample"), "Q-1")))
+        r = run("status")
+        self.assertIn("Q-1 has an outcome but is still open", r.stdout)
+        r = run("outcome", "sample", "Q-1", "Dropped per note", "--status", "dropped", "--no-tw")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = dp.find(dp.load_pack("sample"), "Q-1")
+        self.assertEqual((d["status"], d["outcome"]["result"]), ("dropped", "Dropped per note"))
+        r = run("resolve", "sample", "Q-2", "--status", "decided", "--outcome", "Done: kept as is", "--no-tw")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["status"], "decided")
+
+
 class TestTime(Base):
     def test_local(self):
         """Test 5: times show in the configured zone with that zone's own abbreviation."""
