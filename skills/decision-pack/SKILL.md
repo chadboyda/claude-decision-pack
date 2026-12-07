@@ -39,10 +39,11 @@ Read `references/card-rules.md`. Write each card as a JSON file and add it with 
 ### 4. Pictures
 Read `references/visuals.md`. Every card gets a picture: before/after `pair` for live UI, `mock` for UI that does not exist, one shot per option for variants, `diagram` for flows, `chart` for money and counts, `output` for chat/email/admin output, `fact_strip` (+ `no_visual_reason`) for a pure cost call. 1440 first, then 390. Gated cards need a before/after pair at both widths.
 ```
-decision-pack shoot <url> --project <p> --name <n> --widths 1440 390 [--box sel] [--storage-state f]
+decision-pack shoot <url> --project <p> --name <n> --widths 1440 390 [--box sel] [--storage-state f] [--trim]
 decision-pack mark <in.png> <callouts.json> <out.png>      # numbers burned in, writes <out>.callouts.json
 decision-pack pair <before.png> <after.png> <out.png> --title "Now|After"
 decision-pack crop <png> <callouts.json>                   # crops/<name>-c3.png
+decision-pack trim <image>...                              # cut blank canvas from diagrams, mocks, pairs, fact strips
 decision-pack shrink <image>                               # under 600 KB, 1440 wide: PNG for flat UI, JPEG for photos
 ```
 **Read every PNG with the Read tool**, then `decision-pack viewed <ID> <png> --project <p>`. Callout notes say what the user sees and what happens next, 90 characters or fewer, no PR/ticket/file words.

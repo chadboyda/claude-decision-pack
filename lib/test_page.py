@@ -372,7 +372,7 @@ class TestPage(unittest.TestCase):
                 self.assertLessEqual(pg.locator("#top").bounding_box()["height"], cap)
                 card = pg.locator("#d-Q-1").bounding_box()
                 opt = pg.locator("#d-Q-1 button.opt").first.bounding_box()
-                self.assertLessEqual(opt["y"] - card["y"], 1600 if w == 390 else 700, f"options too far down at {w}")
+                self.assertLessEqual(opt["y"] - card["y"], 844 if w == 390 else 700, f"options too far down at {w}")
             finally:
                 ctx.close()
 
@@ -390,6 +390,80 @@ class TestPage(unittest.TestCase):
             self.assertEqual(pg.evaluate("document.activeElement.id"), "note-Q-2")
         finally:
             ctx.close()
+
+    def test_toggles_keep_focus(self):
+        """Evidence and note toggles re-render the card; focus must stay on the button, not drop to <body>."""
+        for w in (1440, 390):
+            ctx, pg = self.page(self.live, w)
+            try:
+                for _ in range(2):
+                    pg.focus("#evbtn-Q-3")
+                    pg.keyboard.press("Enter")
+                    pg.wait_for_timeout(100)
+                    self.assertEqual(pg.evaluate("document.activeElement.id"), "evbtn-Q-3", f"{w}: evidence toggle")
+                pg.focus("#notebtn-Q-3")
+                pg.keyboard.press("Enter")
+                pg.wait_for_timeout(100)
+                self.assertEqual(pg.evaluate("document.activeElement.id"), "note-Q-3", f"{w}: opening the note")
+                pg.focus("#notebtn-Q-3")
+                pg.keyboard.press("Enter")
+                pg.wait_for_timeout(100)
+                self.assertEqual(pg.evaluate("document.activeElement.id"), "notebtn-Q-3", f"{w}: Hide note")
+                self.assertFalse(pg.locator("#note-Q-3").is_visible())
+            finally:
+                ctx.close()
+
+    def test_phone_order_why_then_pick(self):
+        """390: why (cut to two lines, with More), then my pick, then today/after, then risk."""
+        ctx, pg = self.page(self.live, 390)
+        try:
+            top = lambda sel: pg.locator(sel).first.bounding_box()["y"]
+            why, pick, cmp = top("#d-Q-2 .ctx .why"), top("#d-Q-2 .pick"), top("#d-Q-2 .ctx .compare")
+            self.assertLess(why, pick)
+            self.assertLess(pick, cmp)
+            val = pg.locator("#d-Q-2 .ctx .why .val")
+            self.assertLessEqual(val.bounding_box()["height"], 2 * 1.5 * 16.4 + 2)
+            more = pg.locator("#d-Q-2 .why .more")
+            if more.is_visible():
+                more.click()
+                pg.wait_for_timeout(100)
+                self.assertEqual(pg.locator("#d-Q-2 .why .more").get_attribute("aria-expanded"), "true")
+                self.assertEqual(pg.evaluate("document.activeElement.id"), "more-Q-2-why")
+        finally:
+            ctx.close()
+
+
+class TestMissingContext(unittest.TestCase):
+    def test_open_card_without_context_says_so(self):
+        if sync_playwright is None:
+            self.skipTest("playwright not installed")
+        tmp = tempfile.mkdtemp(prefix="dp-page-")
+        old = os.environ.get("DECISION_PACK_HOME")
+        os.environ["DECISION_PACK_HOME"] = tmp
+        try:
+            pack = json.loads((FIX / "sample-pack.json").read_text().replace("{FIX}", str(FIX)))
+            d = [x for x in pack["decisions"] if x.get("status") == "open"][0]
+            for k in ("context", "context_md"):
+                d.pop(k, None)
+            d["no_visual_reason"] = (d.get("no_visual_reason") or "")[:40] or None
+            self.assertTrue(any("no context" in e for e in dp.lint(pack)[0]))
+            dp.save_pack(pack)
+            page = dp.local_html(pack)
+            with sync_playwright() as pw:
+                b = pw.chromium.launch()
+                pg = b.new_page(viewport={"width": 1440, "height": 900})
+                pg.goto(page.as_uri())
+                pg.wait_for_selector("article.card")
+                row = pg.locator(f"#d-{d['id']} .ctx .missing")
+                self.assertTrue(row.is_visible())
+                self.assertIn("Not given", row.inner_text())
+                b.close()
+        finally:
+            if old is None:
+                os.environ.pop("DECISION_PACK_HOME", None)
+            else:
+                os.environ["DECISION_PACK_HOME"] = old
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class TestLegacyContext(unittest.TestCase):

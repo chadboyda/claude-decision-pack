@@ -11,7 +11,7 @@ One card is one decision. Write for someone reading on a phone between meetings.
 - **Defaults**: two-way, ungated cards only. Set `default_key`, `default_at` (UTC ISO) and `default_at_local` ("Wed Nov 18 6:00 PM EST", from `decision-pack` in the configured zone). Check the weekday against a calendar.
 - **Context** (`context`, every open card): the brief the card shows first, with no click. The reader has no memory of the item.
   - `why_here` (200 max): who asked or what started it, and the date. `today` (200): what happens now. `after` (200): what happens with my pick. `risk` (160): the risk in one line, with the switch or rollback. `how_often` (120, optional): volume, with the number. `examples` (optional, up to 3 lines of 120): real cases.
-  - `context_md` (markdown: CAPITAL or `##` headings, `-`/`1.` lists, `**bold**`) is the fallback for a brief that does not fit the fields. Keep it under 600 characters. Lint warns when an open card has neither.
+  - `context_md` (markdown: CAPITAL or `##` headings, `-`/`1.` lists, `**bold**`) is the fallback for a brief that does not fit the fields. Keep it under 600 characters. An open card with neither is a lint error (render and seed stop), and the page shows "Why it's here: Not given" in its place.
 - **No picture** (`no_visual_reason`): one short line (120 max) on why there is no picture. Never the brief: lint warns when it is long or has line breaks, and the page shows an old long one as the context.
 - **Cost of waiting** (`cost_of_wait`, 120 max): what is stuck while the user decides.
 - **Impact** (200 max): dollars, customer effect, how to undo. **Unknowns** (200 max): what we still do not know.

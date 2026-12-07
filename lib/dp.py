@@ -31,6 +31,9 @@ VENDOR = HERE / "vendor"
 TEMPLATE_VERSION = "0.1.0"
 USER_SOURCES = ("page", "todo-watch", "chat", "comment", "default")
 UI_KINDS = ("real_ui", "mock", "pair")
+# Shots made by us, where blank canvas carries no meaning: trim them. A real UI shot keeps its spacing, and a
+# chart keeps its axes (cutting rows would change bar lengths).
+TRIM_KINDS = ("mock", "pair", "diagram", "fact_strip")
 UI_GATES = ("checkout", "pricing", "new_visual", "sign_in")
 MAX_SHOT = 600 * 1024
 BATCH_WRITES = 50
@@ -610,7 +613,8 @@ def lint(pack):
                 break
         if d.get("status") in ("open", "needs_material"):
             if not d.get("context") and not d.get("context_md") and not legacy_context(d):
-                warns.append(f"{did}: no context (why it's here, today, after, risk); the card needs it to be decided")
+                errors.append(f"{did}: no context (why it's here, today, after, risk); add context.why_here, "
+                              "today, after and risk, or context_md. He cannot decide a card without it")
             for k in ("impact", "cost_of_wait", "unknowns"):
                 if not (d.get(k) or "").strip():
                     warns.append(f"{did}: {k} is empty; it shows on the card")
@@ -620,6 +624,12 @@ def lint(pack):
         if len(d.get("context_md") or "") > 600:
             warns.append(f"{did}: context_md is {len(d['context_md'])} characters; keep it under 600 or use context fields")
         lint_shots(errors, did, shots)
+        for sh in shots:
+            if sh.get("kind") in TRIM_KINDS and os.path.isfile(sh.get("path") or ""):
+                share = blank_share(sh["path"])
+                if share > .4:
+                    warns.append(f"{did}: {os.path.basename(sh['path'])} is {round(share * 100)}% blank canvas; "
+                                 f"run: decision-pack trim {sh['path']}")
     for f in pack.get("fyi") or []:
         if f.get("shot"):
             lint_shots(errors, "FYI " + (f.get("title") or ""), [f["shot"]])
@@ -1300,6 +1310,68 @@ def shrink(p, max_kb=600, width=None, crop_height=None):
     return len(data), list(im.size), out
 
 
+# Blank canvas: a run of identical rows (or columns) longer than this is cut down to it. Diagrams and mocks are
+# shot at a fixed viewport, so most of the frame under the content is one flat color.
+TRIM_KEEP = 32
+
+
+def _runs_keep(lines, keep):
+    """Indexes to keep: every line, except that a run of identical lines keeps only its first `keep`."""
+    out, run = [], 0
+    for i, ln in enumerate(lines):
+        run = run + 1 if i and ln == lines[i - 1] else 1
+        if run <= keep:
+            out.append(i)
+    return out
+
+
+def blank_share(p):
+    """Share (0 to 1) of an image's rows that sit in a run of identical rows longer than TRIM_KEEP."""
+    from PIL import Image
+    with Image.open(p) as src:
+        im = src.convert("RGB")
+    rows = [im.crop((0, y, im.width, y + 1)).tobytes() for y in range(im.height)]
+    return 1 - len(_runs_keep(rows, TRIM_KEEP)) / max(1, len(rows))
+
+
+def trim(p, keep=TRIM_KEEP):
+    """Cut blank canvas out of a shot: runs of identical rows, then of identical columns, keep only `keep` px.
+    Content keeps its scale, so text stays as readable as it was. Writes the file in place and returns
+    (old [w, h], new [w, h], xmap, ymap); the maps take an old pixel coordinate to the new one."""
+    from PIL import Image
+    with Image.open(p) as src:
+        im = src.convert("RGB")
+    W, H = im.size
+    ys = _runs_keep([im.crop((0, y, W, y + 1)).tobytes() for y in range(H)], keep)
+    if len(ys) < H:
+        out = Image.new("RGB", (W, len(ys)))
+        for i, y in enumerate(ys):
+            out.paste(im.crop((0, y, W, y + 1)), (0, i))
+        im = out
+    xs = _runs_keep([im.crop((x, 0, x + 1, im.height)).tobytes() for x in range(W)], keep)
+    if len(xs) < W:
+        out = Image.new("RGB", (len(xs), im.height))
+        for i, x in enumerate(xs):
+            out.paste(im.crop((x, 0, x + 1, im.height)), (i, 0))
+        im = out
+
+    def mapper(kept, n):
+        import bisect
+        return lambda v: bisect.bisect_left(kept, min(max(0, v), n))
+    if len(ys) < H or len(xs) < W:
+        im.save(p, optimize=True)
+    return [W, H], list(im.size), mapper(xs, W), mapper(ys, H)
+
+
+def trim_shot(shot, xmap, ymap, size):
+    """Move a shot's callout boxes through trim()'s maps and set its px to the trimmed size."""
+    for c in shot.get("callouts") or []:
+        x, y, w, h = c["box"]
+        x0, y0, x1, y1 = xmap(x), ymap(y), xmap(x + w), ymap(y + h)
+        c["box"] = [x0, y0, max(1, x1 - x0), max(1, y1 - y0)]
+    shot["px"] = size
+
+
 def set_px(shot, size):
     """Set a shot's px to the file's size, scaling its callout boxes with it (the page places hotspots in px
     space). Returns True when anything changed."""
@@ -1396,8 +1468,15 @@ def cmd_shoot(a):
         sys.exit(r.returncode)
     for w in a.widths:
         bj = Path(out) / f"{a.name}-{w}.boxes.json"
+        xmap = ymap = (lambda v: v)
+        if a.trim:  # diagrams, charts and mocks: cut the blank viewport under and beside the content
+            old_px, new_px, xmap, ymap = trim(str(Path(out) / f"{a.name}-{w}.png"))
+            print(f"{a.name}-{w}.png trimmed {old_px[0]}x{old_px[1]} -> {new_px[0]}x{new_px[1]}")
         if bj.exists():
             boxes = read_json(bj)
+            for b in boxes:
+                x0, y0, x1, y1 = xmap(b["x"]), ymap(b["y"]), xmap(b["x"] + b["w"]), ymap(b["y"] + b["h"])
+                b.update(x=x0, y=y0, w=max(1, x1 - x0), h=max(1, y1 - y0))
             write_json(Path(out) / f"{a.name}-{w}.callouts.json",
                        [{"n": i, "box": [b["x"], b["y"], b["w"], b["h"]], "note": ""} for i, b in enumerate(boxes, 1)])
             print(f"starting callouts: {Path(out) / f'{a.name}-{w}.callouts.json'} (fill in each note)")
@@ -1414,7 +1493,12 @@ def cmd_mark(a):
 
 
 def cmd_pair(a):
-    sys.exit(vendor("annotate.py", ["pair", a.before, a.after, a.output, "--title", a.title or ""]).returncode)
+    r = vendor("annotate.py", ["pair", a.before, a.after, a.output, "--title", a.title or ""])
+    if r.returncode:
+        sys.exit(r.returncode)
+    if a.trim:
+        old_px, new_px, _, _ = trim(a.output)
+        print(f"{a.output} trimmed {old_px[0]}x{old_px[1]} -> {new_px[0]}x{new_px[1]}")
 
 
 def cmd_crop(a):
@@ -1445,6 +1529,27 @@ def cmd_shrink(a):
     finally:  # record every finished move, even when a later image fails
         for project in update_shots(moves):
             print(f"pack {project}: shots updated")
+
+
+def cmd_trim(a):
+    """Cut blank canvas out of shots and fix every pack that uses them (px, callout boxes, published copy)."""
+    done = {}
+    for p in a.image:
+        old, new, xmap, ymap = trim(p)
+        print(f"{p}: {old[0]}x{old[1]} -> {new[0]}x{new[1]}")
+        if new != old:
+            done[os.path.abspath(p)] = (new, xmap, ymap)
+    for pk in all_packs():
+        hit = False
+        for _, s in pack_shots(pk):
+            m = done.get(os.path.abspath(s.get("path") or ""))
+            if m and s.get("px") != m[0]:
+                trim_shot(s, m[1], m[2], m[0])
+                s.pop("asset_url", None)  # the published copy is the old image
+                hit = True
+        if hit:
+            save_pack(pk)
+            print(f"pack {pk['project']}: shots updated")
 
 
 def cmd_viewed(a):
@@ -1850,12 +1955,15 @@ def main(argv=None):
     p = sub.add_parser("shoot", help="screenshot a URL or HTML file at 1440 and 390")
     p.add_argument("url"); p.add_argument("--name", required=True); p.add_argument("--project"); p.add_argument("--out")
     p.add_argument("--widths", nargs="+", type=int, default=[1440, 390]); p.add_argument("--storage-state")
-    p.add_argument("--before-shot", nargs="*"); p.add_argument("--box", nargs="*"); p.set_defaults(fn=cmd_shoot)
+    p.add_argument("--before-shot", nargs="*"); p.add_argument("--box", nargs="*")
+    p.add_argument("--trim", action="store_true", help="cut blank canvas (diagrams, charts, mocks; not real UI)")
+    p.set_defaults(fn=cmd_shoot)
     p = sub.add_parser("mark", help="burn numbered callouts into a PNG")
     p.add_argument("input"); p.add_argument("callouts"); p.add_argument("output")
     p.add_argument("--scale", type=float, default=1); p.set_defaults(fn=cmd_mark)
     p = sub.add_parser("pair", help="before/after sheet")
     p.add_argument("before"); p.add_argument("after"); p.add_argument("output"); p.add_argument("--title")
+    p.add_argument("--trim", action="store_true", help="cut blank canvas (mocks; not real UI)")
     p.set_defaults(fn=cmd_pair)
     p = sub.add_parser("crop", help="one close-up per callout")
     p.add_argument("input"); p.add_argument("callouts"); p.set_defaults(fn=cmd_crop)
@@ -1863,6 +1971,8 @@ def main(argv=None):
     p.add_argument("image", nargs="+"); p.add_argument("--max-kb", type=int, default=600)
     p.add_argument("--width", type=int, default=1440); p.add_argument("--crop-height", type=int)
     p.set_defaults(fn=cmd_shrink)
+    p = sub.add_parser("trim", help="cut blank canvas (runs of identical rows or columns) out of shots")
+    p.add_argument("image", nargs="+"); p.set_defaults(fn=cmd_trim)
     p = sub.add_parser("viewed", help="mark a shot as Read by the session")
     p.add_argument("id"); p.add_argument("png"); p.add_argument("--project"); p.set_defaults(fn=cmd_viewed)
     p = sub.add_parser("lint"); p.add_argument("project"); p.set_defaults(fn=cmd_lint)

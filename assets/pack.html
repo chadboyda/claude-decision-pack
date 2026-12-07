@@ -86,6 +86,9 @@ article.card.hl{outline:3px solid var(--focus);outline-offset:2px}
 .val{min-width:0;overflow-wrap:anywhere}
 .row.solo .val{grid-column:1 / -1}
 .ctx .why .val{font-size:1.02rem}
+.ctx .missing .val{color:var(--warn);font-weight:600}
+.more{display:none;min-height:40px;margin:-10px 0;padding:0 2px 0 12px;border:0;background:transparent;color:var(--focus);font-size:.9rem;font-weight:600;text-decoration:underline;text-underline-offset:3px}
+.side > .ctx .row:first-child{padding-top:0}
 .compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px 0;border-top:1px solid var(--line)}
 .compare:first-child{border-top:0;padding-top:0}
 .compare > div{padding:12px 14px;border-radius:4px;background:var(--raised);border:1px solid var(--line);display:grid;gap:6px;align-content:start;min-width:0}
@@ -224,10 +227,27 @@ section h2{font-size:1rem;margin:8px 0}
 @media (max-width:899.98px){
   article.card.open{display:flex;flex-direction:column;padding:18px 16px}
   article.card.open .lead,article.card.open .side{display:contents}
-  .chead{order:0} .maybe{order:1} .ctx{order:2} .pick{order:3} .nvr{order:4} .pic{order:5} .facts{order:6}
-  .opts{order:7} .alts.see{order:8} .alts.esc{order:9} .notebtn{order:10} .note{order:11} .status{order:12} .ev{order:13}
-  .frame{--cap:44vh}
+  /* the brief's parts join the card's reading order: why, my pick, today/after, risk ... the rest after the answers */
+  article.card.open .ctx{display:contents}
+  .chead{order:0} .maybe{order:1} .ctx .k-why{order:2} .pick{order:3} .ctx .compare{order:4} .ctx .k-risk{order:5} .nvr{order:6}
+  .pic{order:7} .facts{order:8} .opts{order:9} .alts.see{order:10} .alts.esc{order:11} .ctx .k-other{order:12}
+  .notebtn{order:13} .note{order:14} .status{order:15} .ev{order:16}
+  article.card.open .ctx .row,article.card.open .ctx .compare{border-top:0;padding:0}
+  .ctx .k-other + .k-other{margin-top:-6px}
+  .frame{--cap:36vh}
   .row{grid-template-columns:1fr;gap:2px}
+  /* why in two lines and risk in one, with More beside the label */
+  .row.cut{grid-template-columns:minmax(0,1fr) auto;align-items:center}
+  .row.cut .val{grid-column:1 / -1}
+  .row.cut:not(.open) .val{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+  .row.cut.k-risk:not(.open) .val{-webkit-line-clamp:1}
+  .row.cut:not(.open) .val .md > * + *{margin-top:0}
+  .more{display:inline-flex;align-items:center;justify-self:end}
+  /* picture cards: picture, then the answers, then the three facts, so the first answer is on the first screen */
+  article.card.open{gap:12px}
+  article.card.open.has-pic .opts{order:8} article.card.open.has-pic .facts{order:9}
+  /* the picture is the today and after; the written today/after follows the answers */
+  article.card.open.has-pic .ctx .compare{order:12}
   .facts .row{grid-template-columns:7.5em minmax(0,1fr);gap:4px 12px}
   .compare{grid-template-columns:1fr}
   .q{font-size:1.15rem}
@@ -248,7 +268,12 @@ section h2{font-size:1rem;margin:8px 0}
   article.card.open{grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:32px;align-items:start}
   article.card.open.has-pic{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
   article.card.open.has-ctx{grid-template-columns:minmax(0,11fr) minmax(0,9fr)}
-  article.card.open .chead,article.card.open .ev{grid-column:1 / -1}
+  article.card.open .chead,article.card.open .ev,article.card.open > .span,article.card.open > .ctx.strip{grid-column:1 / -1}
+  article.card.open.wide{grid-template-columns:minmax(0,11fr) minmax(0,9fr)}
+  .ctx.strip{display:flex;flex-wrap:wrap;gap:16px 32px;padding:16px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .ctx.strip .row{flex:1 1 180px;grid-template-columns:minmax(0,1fr);align-content:start;gap:4px;padding:0;border:0}
+  .ctx.strip .row.why{flex-grow:2}
+  .ctx.strip .compare{flex:1 1 100%;padding:0;border:0}
   article.card.open.plain{grid-template-columns:minmax(0,760px)}
   .q{font-size:1.4rem}
 }
@@ -277,7 +302,7 @@ section h2{font-size:1rem;margin:8px 0}
 var TIMEOUT = window.DP_TIMEOUT_MS || 10000;
 var S = {meta:null, decisions:{}, responses:{}, loaded:false, readOnly:true, db:null, user:null, uid:null,
   comments:null, canSend:"off", ca:null, assets:null, view:{}, pointing:null, drag:null, saving:{}, threads:[],
-  sendAnchor:null, sentNote:null, errors:{}, noteOpen:{}, evOpen:{}, enter:null};
+  sendAnchor:null, sentNote:null, errors:{}, noteOpen:{}, evOpen:{}, whyOpen:{}, enter:null};
 
 function h(tag, attrs){
   var el = document.createElement(tag);
@@ -455,8 +480,12 @@ function viewState(d){
     var phone = window.innerWidth < 700;
     var all = []; (d.shots||[]).forEach(function(s){ all.push(s); }); (d.options||[]).forEach(function(o){ (o.shots||[]).forEach(function(s){ all.push(s); }); });
     var has390 = all.some(function(s){ return s.width === 390; });
+    /* A before/after pair at 390 sits side by side at about 850 px, readable in the picture column; the 1440 pair
+       is stacked and shrinks to a third. So a pair-only card opens on its 390 pair, on desktop too. */
+    var pairOnly = has390 && all.some(function(s){ return s.kind === "pair" && s.width === 390; }) &&
+      all.filter(function(s){ return s.width === 1440; }).every(function(s){ return s.kind === "pair" || s.kind === "chart"; });
     v = S.view[d.id] = {key: (unsynced(d) && unsynced(d).choice_key) || (d.outcome && d.outcome.choice_key) || (rec(d)||{}).key,
-      width: phone && has390 ? 390 : 1440, role: "after"};
+      width: (phone || pairOnly) && has390 ? 390 : 1440, role: "after"};
   }
   return v;
 }
@@ -532,7 +561,7 @@ function shotPicture(d, s){
   img.addEventListener("click", function(){ if (S.pointing) return; openLightbox(s.src, img.alt); });
   /* The label sits above the frame, never on the picture's own title. */
   var cap = h("div", {"class":"cap"},
-    h("span", {"class":"lbl", text: (s.kind === "mock" ? "Mock · " : "") + labelRole(s.role) + " · " + s.width}),
+    h("span", {"class":"lbl", text: (s.kind === "mock" && s.role !== "card" ? "Mock · " : "") + labelRole(s.role === "card" ? s.kind : s.role) + " · " + s.width}),
     h("button", {type:"button", text:"Full size", on:{click:function(){ openLightbox(s.src, img.alt); }}}));
   return h("figure", {"class":"shot", style:{margin:"0"}}, cap, frame);
 }
@@ -541,7 +570,9 @@ function nearest(cs, x, y){
   cs.forEach(function(c){ var cx = c.box[0] + c.box[2]/2, cy = c.box[1] + c.box[3]/2, dd = (cx-x)*(cx-x) + (cy-y)*(cy-y); if (dd < bd){ bd = dd; best = c.n; } });
   return best;
 }
-function labelRole(r){ var m = ({before:"Now", after:"After", pair:"Before and after", diagram:"Diagram", chart:"Chart"})[r]; if (m) return m; r = String(r||"").replace(/^option-/, "Option "); return r.charAt(0).toUpperCase() + r.slice(1); }
+var PIC_RANK = {pair:0, real_ui:1, mock:1, diagram:2, fact_strip:2, output:3, chart:4};
+function picRank(x){ var r = PIC_RANK[x.kind]; return r == null ? 5 : r; }
+function labelRole(r){ var m = ({before:"Now", after:"After", pair:"Before and after", diagram:"Diagram", chart:"Chart", fact_strip:"Facts", real_ui:"Screen", mock:"Mock", output:"Output"})[r]; if (m) return m; r = String(r||"").replace(/^option-/, "Option "); return r.charAt(0).toUpperCase() + r.slice(1); }
 function addRegion(d, g){
   if (S.readOnly){ return; }
   var r = baseResp(d);
@@ -561,6 +592,17 @@ function pictureBlock(d){
   var show = atW;
   if (hasBA) show = v.role === "both" ? atW.filter(function(s){ return s.role === "before" || s.role === "after"; }) : atW.filter(function(s){ return s.role === v.role; });
   var ctrls = h("div", {"class":"ctrls"});
+  /* Several pictures at one width: one at a time, the change itself (pair, before/after, UI) first, so the
+     picture column stays about as tall as the answers beside it and the phone reaches the answers sooner. */
+  var many = !hasBA && show.length > 1 ? show.slice().sort(function(a, b){ return picRank(a) - picRank(b); }) : null;
+  if (many){
+    if (!(v.pic >= 0 && v.pic < many.length)) v.pic = 0;
+    show = [many[v.pic]];
+    var seg0 = h("div", {"class":"seg", role:"group", "aria-label":"Which picture"});
+    many.forEach(function(x, i){ seg0.appendChild(h("button", {type:"button", id:"pic-" + d.id + "-" + i, "aria-pressed":String(v.pic === i), text:labelRole(x.role === "card" ? x.kind : x.role),
+      on:{click:function(){ v.pic = i; render(); }}})); });
+    ctrls.appendChild(seg0);
+  }
   if (hasBA){
     var seg = h("div", {"class":"seg", role:"group", "aria-label":"Before or after"});
     [["before","Before"],["after","After"],["both","Both"]].forEach(function(p){
@@ -579,6 +621,8 @@ function pictureBlock(d){
       on:{click:function(){ S.pointing = S.pointing === d.id ? null : d.id; render(); }}}));
   }
   var block = h("div", {"class":"pic"}, ctrls.childNodes.length ? ctrls : null);
+  var px0 = show[0] && show[0].px;
+  block.aspect = px0 && px0[1] ? px0[0] / px0[1] / (show.length > 1 && v.role === "both" ? 2 : 1) : 1;
   show.forEach(function(s){ block.appendChild(shotPicture(d, s)); });
   var cs = []; show.forEach(function(s){ (s.callouts||[]).forEach(function(c){ if (!cs.some(function(x){ return x.n === c.n; })) cs.push(c); }); });
   if (cs.length){
@@ -709,9 +753,16 @@ function ctxSections(d){
   var text = d.context_md || legacyBrief(d);
   return text ? mdSections(text) : [];
 }
+/* Phone reading order: why (two lines, then "more"), my pick, today/after, risk; the rest goes after the answers. */
+function ctxKind(key){ return /^why/.test(key) ? "why" : /^risk/.test(key) ? "risk" : "other"; }
 function ctxBlock(d){
   var secs = ctxSections(d);
-  if (!secs.length) return null;
+  if (!secs.length){
+    /* No brief: say so where it would be, so the gap is plain (lint blocks this on open cards). */
+    return isOpen(d) ? h("div", {"class":"ctx", "aria-label":"Context"},
+      h("div", {"class":"row why missing k-why"}, h("span", {"class":"lab", text:"Why it's here"}),
+        h("div", {"class":"val", text:"Not given. Ask me why this is here before you pick."}))) : null;
+  }
   var box = h("div", {"class":"ctx", "aria-label":"Context"});
   var find = function(re){ return secs.filter(function(x){ return re.test(x.key); })[0]; };
   var today = find(/^(today|now|before)\b/), after = find(/^(after|if yes|with (my pick|a))\b/);
@@ -723,8 +774,14 @@ function ctxBlock(d){
         h("div", {"class":"after"}, h("span", {"class":"lab", text:after.label}), after.nodes)));
       return;
     }
-    box.appendChild(h("div", {"class":"row" + (x.label ? "" : " solo") + (/^why/.test(x.key) ? " why" : "")},
-      x.label ? h("span", {"class":"lab", text:x.label}) : null, h("div", {"class":"val"}, x.nodes)));
+    /* why and risk are cut on the phone (two lines and one line), each with its own More */
+    var kind = ctxKind(x.key), cut = kind !== "other", k = d.id + "-" + kind, isOpenRow = cut && S.whyOpen[k];
+    box.appendChild(h("div", {"class":"row k-" + kind + (x.label ? "" : " solo") + (kind === "why" ? " why" : "") + (cut ? " cut" : "") + (isOpenRow ? " open" : "")},
+      x.label ? h("span", {"class":"lab", text:x.label}) : null,
+      cut ? h("button", {type:"button", "class":"more", id:"more-" + k, "aria-controls":"val-" + k, "aria-expanded":String(!!isOpenRow),
+        "aria-label":(isOpenRow ? "Less of " : "More of ") + (x.label || "this").toLowerCase(),
+        text: isOpenRow ? "Less" : "More", on:{click:function(){ S.whyOpen[k] = !isOpenRow; render(); }}}) : null,
+      h("div", {"class":"val", id: cut ? "val-" + k : null}, x.nodes)));
   });
   return box;
 }
@@ -765,7 +822,7 @@ function evidence(d){
   var chev = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   var o = h("span", {"class":"o"}, open ? "Hide" : "Show");
   o.insertAdjacentHTML("beforeend", chev);
-  var btn = h("button", {type:"button", "class":"evbtn", "aria-expanded":String(!!open), "aria-controls":id,
+  var btn = h("button", {type:"button", "class":"evbtn", id:"evbtn-" + d.id, "aria-expanded":String(!!open), "aria-controls":id,
     on:{click:function(){ S.evOpen[d.id] = !open; if (!open) S.enter = id; render(); }}},
     h("span", {"class":"t", text:"Evidence"}), h("span", {"class":"s", text:sum}), o);
   return h("section", {"class":"ev", "aria-label":"Evidence"}, btn,
@@ -809,18 +866,24 @@ function card(d){
         text:"Keep my " + when + " answer: " + qo.key,
         on:{click:function(){ v.key = qo.key; pick(d, qo.key, "yes_that_stands"); }}}));
   }
-  var pic = pictureBlock(d), ctx = ctxBlock(d);
-  var nvr = !pic && !ctx && d.no_visual_reason && !legacyBrief(d) ? h("p", {"class":"nvr", text:"No picture: " + d.no_visual_reason}) : null;
+  var pic = pictureBlock(d), ctx = ctxBlock(d), realCtx = ctx && !ctx.querySelector(".missing");
+  var nvr = !pic && !realCtx && d.no_visual_reason && !legacyBrief(d) ? h("p", {"class":"nvr", text:"No picture: " + d.no_visual_reason}) : null;
   /* Layout by what the card holds: picture left, or the context brief left, or one reading column. */
-  el.classList.add(pic ? "has-pic" : ctx ? "has-ctx" : "plain");
+  /* A wide picture (a diagram, a strip of facts) is unreadable in a 3/5 column: it spans the card, and the brief
+     and answers sit under it in two columns. A taller picture sits left of the answers, with the brief as a strip
+     across the card above both, so the two columns end near each other. */
+  var wide = pic && pic.aspect >= 2;
+  el.classList.add(pic ? "has-pic" : realCtx ? "has-ctx" : "plain");
+  if (wide) el.classList.add("wide");
   var lead = h("div", {"class":"lead"}), side = h("div", {"class":"side"});
-  /* With a picture, the brief sits under it so the answers stay near the top of the right column. */
-  if (pic) lead.appendChild(pic);
-  if (ctx) lead.appendChild(ctx);
+  var facts = factsBlock(d);
+  if (pic && wide){ pic.classList.add("span"); el.appendChild(pic); if (ctx) lead.appendChild(ctx); if (facts) lead.appendChild(facts); facts = null; }
+  else if (pic){ if (ctx){ ctx.classList.add("strip"); el.appendChild(ctx); } lead.appendChild(pic); }
+  else if (ctx && realCtx) lead.appendChild(ctx);
+  else if (ctx) side.appendChild(ctx);
   if (maybe) side.appendChild(maybe);
   side.appendChild(h("p", {"class":"pick", text:d.bluf}));
   if (nvr) side.appendChild(nvr);
-  var facts = factsBlock(d);
   if (facts) side.appendChild(facts);
   var opts = h("div", {"class":"opts", role:"group", "aria-label":"Answers"});
   (d.options||[]).forEach(function(o){
@@ -846,7 +909,7 @@ function card(d){
       h("button", {type:"button", "aria-pressed":String(!!(r && r.kind === "disagree_go")), text:"Disagree but go", on:{click:function(){ S.openNote = d.id; pick(d, recO.key, "disagree_go"); }}}),
       h("button", {type:"button", "aria-pressed":String(!!(r && r.kind === "material")), text:"Show me more first", on:{click:function(){ S.openNote = d.id; save(d, {kind:"material", choice_key:null, choice_label:null, was_recommended:false}); }}})));
     var nOpen = noteIsOpen(d);
-    side.appendChild(h("button", {type:"button", "class":"notebtn", "aria-expanded":String(nOpen), "aria-controls":"notebox-" + d.id,
+    side.appendChild(h("button", {type:"button", "class":"notebtn", id:"notebtn-" + d.id, "aria-expanded":String(nOpen), "aria-controls":"notebox-" + d.id,
       text: nOpen ? "Hide note" : "Change it or tell me more",
       on:{click:function(){ S.noteOpen[d.id] = !nOpen; if (!nOpen){ S.openNote = d.id; S.enter = "notebox-" + d.id; } render(); }}}));
     var nb = noteBox(d);
@@ -913,6 +976,17 @@ function decidedCard(d, el){
   return el;
 }
 
+/* "More" shows only when the text is cut (phone CSS caps why at two lines and risk at one). */
+function clampWhy(){
+  Array.prototype.forEach.call(document.querySelectorAll(".row.cut"), function(row){
+    var v = row.querySelector(".val"), b = row.querySelector(".more");
+    if (!v || !b) return;
+    b.hidden = !row.classList.contains("open") && v.scrollHeight <= v.clientHeight + 2;
+    if (row.classList.contains("open") && !window.matchMedia("(max-width:899.98px)").matches) b.hidden = true;
+  });
+}
+window.addEventListener("resize", function(){ clampWhy(); });
+
 /* ---------- page ---------- */
 function render(){
   if (S.openNote) S.noteOpen[S.openNote] = true;
@@ -969,7 +1043,9 @@ function render(){
   sb.hidden = !un.length || S.canSend !== "available";
   if (un.length && S.canSend !== "available") recheckSend(false);
   if (activeId){ var a2 = document.getElementById(activeId); if (a2 && a2 !== active){ a2.focus(); try { if (selS != null) a2.setSelectionRange(selS, selE); } catch(e){} } }
-  if (S.openNote){ var n = document.getElementById("note-" + S.openNote); S.openNote = null; if (n && !activeId) n.focus({preventScroll:false}); }
+  /* Toggles keep focus (they have ids). Opening the note, from its button or an escape button, moves focus into it. */
+  if (S.openNote){ var n = document.getElementById("note-" + S.openNote); if (n && (!activeId || activeId === "notebtn-" + S.openNote)) n.focus({preventScroll:false}); S.openNote = null; }
+  clampWhy();
   S.enter = null;
   refreshSendAnchor();
   placeThreads();

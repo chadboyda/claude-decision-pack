@@ -88,6 +88,34 @@ class TestSchemaAndLint(Base):
     def d(self, p, i=0):
         return p["decisions"][i]
 
+    def test_open_card_needs_context(self):
+        def drop(p):
+            for d in p["decisions"]:
+                if d.get("status") == "open":
+                    d.pop("context", None); d.pop("context_md", None)
+                    if d.get("no_visual_reason"):
+                        d["no_visual_reason"] = d["no_visual_reason"][:40]
+        self.mutate(drop, "no context")
+
+    def test_trim_cuts_blank_canvas_and_moves_callouts(self):
+        from PIL import Image, ImageDraw
+        p = os.path.join(self.tmp, "diagram.png")
+        im = Image.new("RGB", (400, 900), "white")
+        dr = ImageDraw.Draw(im)
+        dr.rectangle((20, 20, 380, 120), outline="black", width=3)
+        dr.rectangle((20, 600, 380, 700), fill="red")  # content below a 480 px blank band
+        im.save(p)
+        self.assertGreater(dp.blank_share(p), .4)
+        old, new, xmap, ymap = dp.trim(p)
+        self.assertEqual(old, [400, 900])
+        self.assertLess(new[1], 500)
+        shot = {"px": old, "callouts": [{"n": 1, "box": [20, 600, 360, 100], "note": "x"}]}
+        dp.trim_shot(shot, xmap, ymap, new)
+        x, y, w, h = shot["callouts"][0]["box"]
+        with Image.open(p) as out:
+            self.assertEqual(out.getpixel((x + w // 2, y + h // 2)), (255, 0, 0))
+        self.assertEqual(shot["px"], new)
+
     def test_title_too_long(self):
         self.mutate(lambda p: self.d(p).update(title="x" * 58 + " ok?"), "max 60")
 
