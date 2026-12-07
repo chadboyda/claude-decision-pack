@@ -608,6 +608,17 @@ def lint(pack):
             if UPDATE_TEXT.search(tx):
                 errors.append(f"{did}: holds update/was-now text ({UPDATE_TEXT.search(tx).group(0)!r}); write one final answer")
                 break
+        if d.get("status") in ("open", "needs_material"):
+            if not d.get("context") and not d.get("context_md") and not legacy_context(d):
+                warns.append(f"{did}: no context (why it's here, today, after, risk); the card needs it to be decided")
+            for k in ("impact", "cost_of_wait", "unknowns"):
+                if not (d.get(k) or "").strip():
+                    warns.append(f"{did}: {k} is empty; it shows on the card")
+        if legacy_context(d):
+            warns.append(f"{did}: no_visual_reason is long or has line breaks; move the brief into context "
+                         f"(no_visual_reason is one short line, {NVR_MAX} max)")
+        if len(d.get("context_md") or "") > 600:
+            warns.append(f"{did}: context_md is {len(d['context_md'])} characters; keep it under 600 or use context fields")
         lint_shots(errors, did, shots)
     for f in pack.get("fyi") or []:
         if f.get("shot"):
@@ -852,11 +863,25 @@ def public_shot(s):
     return out
 
 
+NVR_MAX = 120
+
+
+def legacy_context(d):
+    """True when an old card holds a context brief in no_visual_reason (multi-line or long) and no context."""
+    nvr = d.get("no_visual_reason")
+    return (isinstance(nvr, str) and ("\n" in nvr.strip() or len(nvr) > NVR_MAX)
+            and not d.get("context") and not d.get("context_md"))
+
+
 def public_decision(d):
     keep = ("id", "order", "version", "title", "bluf", "door", "gate", "default_key", "default_at", "default_at_local",
-            "cost_of_wait", "impact", "unknowns", "details_md", "no_visual_reason", "status", "outcome",
-            "synced_answer_at")
+            "cost_of_wait", "impact", "unknowns", "details_md", "details_summary", "no_visual_reason", "context",
+            "context_md", "status", "outcome", "synced_answer_at")
     out = {k: d.get(k) for k in keep if k in d}
+    if legacy_context(d):
+        # Older packs wrote the whole brief into no_visual_reason; show it as the card's context instead.
+        out["context_md"] = d["no_visual_reason"]
+        out["no_visual_reason"] = None
     out["shots"] = [public_shot(s) for s in d.get("shots") or []]
     out["options"] = [{"key": o["key"], "button": o["button"], "result": o["result"], "undo": o["undo"],
                        "recommended": bool(o.get("recommended")), "shots": [public_shot(s) for s in o.get("shots") or []]}

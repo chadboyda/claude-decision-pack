@@ -296,6 +296,112 @@ class TestPage(unittest.TestCase):
         finally:
             ctx.close()
 
+    # ---- redesign: everything needed to decide is visible without a click ----
+
+    def test_facts_and_context_visible_without_click(self):
+        for w in (1440, 390):
+            ctx, pg = self.page(self.live, w)
+            try:
+                for text in ("About 40 customers a week.", "Reminders wait for a click.", "How often customers undo it.",
+                             "You asked on Nov 14", "Reminders start blank.", "Reminders start with a date 7 days out.",
+                             "One switch turns it off"):
+                    loc = pg.locator("#d-Q-1").get_by_text(text, exact=False).first
+                    self.assertTrue(loc.is_visible(), f"{w}: {text!r} hidden")
+                labels = pg.locator("#d-Q-1 .facts dt").all_inner_texts()
+                self.assertEqual([x.strip().lower() for x in labels], ["impact", "if you wait", "still unknown"])
+                self.assertEqual(pg.locator("details.more").count(), 0, "no hidden Details disclosure")
+                self.assertTrue(self.no_hscroll(pg))
+                self.assertEqual(pg._errors, [])
+            finally:
+                ctx.close()
+
+    def test_context_md_renders_sections_and_lists(self):
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            labs = [x.strip().lower() for x in pg.locator("#d-Q-2 .ctx .lab").all_inner_texts()]
+            self.assertIn("why this is here", labs)
+            self.assertIn("today", labs)
+            self.assertIn("after", labs)
+            self.assertEqual(pg.locator("#d-Q-2 .ctx .compare li").count(), 2)
+            self.assertNotIn("WHY THIS IS HERE", pg.evaluate("document.querySelector('#d-Q-2 .ctx').textContent"))
+        finally:
+            ctx.close()
+
+    def test_no_picture_card_has_no_empty_column(self):
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            self.assertEqual(pg.locator("#d-Q-3 .pic").count(), 0)
+            self.assertIn("has-ctx", pg.get_attribute("#d-Q-3", "class"))
+            card = pg.locator("#d-Q-3").bounding_box()
+            lead = pg.locator("#d-Q-3 .lead").bounding_box()
+            side = pg.locator("#d-Q-3 .side").bounding_box()
+            self.assertGreater(lead["width"], card["width"] * 0.45)
+            self.assertGreater(side["width"], card["width"] * 0.35)
+            # the left column holds text, not white space: its content reaches at least a third of the side's height
+            self.assertGreater(lead["height"], side["height"] / 3)
+        finally:
+            ctx.close()
+
+    def test_evidence_markdown_and_summary(self):
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            ev = pg.locator("#d-Q-3 .ev")
+            self.assertEqual(ev.locator(".evbtn").get_attribute("aria-expanded"), "true")  # short body: open on desktop
+            self.assertEqual(ev.locator(".evbody strong").first.inner_text(), "Switches:")
+            self.assertNotIn("**", ev.inner_text())
+        finally:
+            ctx.close()
+        ctx, pg = self.page(self.live, 390)
+        try:
+            btn = pg.locator("#d-Q-3 .evbtn")
+            self.assertEqual(btn.get_attribute("aria-expanded"), "false")
+            self.assertIn("4 switch names, 30-day backtest", btn.inner_text())
+            self.assertGreaterEqual(btn.bounding_box()["height"], 44)
+            btn.click()
+            self.assertTrue(pg.locator("#d-Q-3 .evbody").is_visible())
+        finally:
+            ctx.close()
+
+    def test_picture_label_above_frame_and_header_compact(self):
+        for w, cap in ((1440, 100), (390, 64)):
+            ctx, pg = self.page(self.live, w)
+            try:
+                lbl = pg.locator("#d-Q-1 .cap").first.bounding_box()
+                fr = pg.locator("#d-Q-1 .frame").first.bounding_box()
+                self.assertLessEqual(lbl["y"] + lbl["height"], fr["y"] + 1)
+                self.assertLessEqual(pg.locator("#top").bounding_box()["height"], cap)
+                card = pg.locator("#d-Q-1").bounding_box()
+                opt = pg.locator("#d-Q-1 button.opt").first.bounding_box()
+                self.assertLessEqual(opt["y"] - card["y"], 1600 if w == 390 else 700, f"options too far down at {w}")
+            finally:
+                ctx.close()
+
+    def test_note_tools_open_on_demand(self):
+        ctx, pg = self.page(self.live, 390)
+        try:
+            self.assertFalse(pg.locator("#note-Q-3").is_visible())
+            btn = pg.locator("#d-Q-3 .notebtn")
+            self.assertEqual(btn.get_attribute("aria-expanded"), "false")
+            btn.click()
+            self.assertTrue(pg.locator("#note-Q-3").is_visible())
+            pg.locator("#d-Q-2 .alts.esc button", has_text="Something else").click()
+            pg.wait_for_timeout(200)
+            self.assertTrue(pg.locator("#note-Q-2").is_visible())
+            self.assertEqual(pg.evaluate("document.activeElement.id"), "note-Q-2")
+        finally:
+            ctx.close()
+
+
+class TestLegacyContext(unittest.TestCase):
+    def test_long_no_visual_reason_becomes_context_md(self):
+        d = {"id": "Q-1", "no_visual_reason": "WHY THIS IS HERE\nYou asked.\n\nTODAY\nIt waits.", "options": []}
+        out = dp.public_decision(d)
+        self.assertEqual(out["context_md"], d["no_visual_reason"])
+        self.assertIsNone(out["no_visual_reason"])
+        short = dp.public_decision({"id": "Q-2", "no_visual_reason": "A build setting.", "options": []})
+        self.assertEqual(short["no_visual_reason"], "A build setting.")
+        self.assertNotIn("context_md", short)
+
 
 if __name__ == "__main__":
     unittest.main()
