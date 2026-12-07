@@ -382,6 +382,18 @@ class TestFreeTextAnswers(Base):
         dp.resolve("sample", "Q-1", "decided", "Done", use_tw=False)
         self.assertNotIn("awaiting_session", dp.find(dp.load_pack("sample"), "Q-1"))
 
+    def test_drop_closes_todo_watch_with_the_users_words(self):
+        log = Path(self.tmp) / "tw.log"
+        fake = Path(self.tmp) / "tw"
+        fake.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\n")
+        fake.chmod(0o755)
+        os.environ["DP_TW_BIN"] = str(fake)
+        pack = dp.load_pack("sample")
+        dp.find(pack, "Q-1")["todo_watch"] = {"ledger": "L9"}
+        dp.save_pack(pack)
+        dp.record("sample", "Q-1", None, kind="something_else", words="drop this", answered_at="2026-11-16T20:00:00Z")
+        self.assertIn("task done L9 --reason already_done --evidence drop this", log.read_text())
+
     def test_dropped_card_with_open_todo_watch_is_unclosed(self):
         dp.resolve("sample", "Q-1", "dropped", "Not needed", use_tw=False)
         pack = dp.load_pack("sample")
