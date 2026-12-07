@@ -249,7 +249,7 @@ One template for every project. All content comes from db. The page source holds
 
 **Decided state.** Buttons go away. The card collapses to one line: "Decided: A, Turn on now · Mon Nov 16 4:12 PM EST · by you" (or "by default"), a thumbnail, and the result line once Claude acts ("Done: …"). Decided cards move below open ones. "Change my answer" stays; it writes a new response, logged as a change.
 
-**Sticky send bar** (only when there are unsent answers): "3 answers saved · Send to Claude". After send: "Sent 4:14 PM EST. Claude is on it." If sending is not available: "Saved. Claude picks these up next time it checks."
+**Sticky send bar** (only when there are unsent answers): "3 answers saved · Send to Claude". After send: "Sent 4:14 PM EST. Claude is on it." With a session listening on the local server: "3 answers sent to Claude" (each answer is pushed as it saves). With none: "Saved. It goes to Claude as soon as a session opens."
 
 **FYI section** at the bottom: pictures with no buttons (for example the merge-order diagram).
 

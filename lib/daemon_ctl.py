@@ -196,15 +196,17 @@ def is_child():
     return bool(os.environ.get("CLAUDE_CODE_CHILD_SESSION")) and not os.environ.get("DP_SESSION_ID")
 
 
-def monitor(out=None, stop=None):
+def monitor(out=None, stop=None, sid=None, cwd=None, jsonl=False):
     """Per session: hold /internal/stream open and print one line per message for this session, then ack it.
-    Each printed line wakes the session. Ack only after the line is out: a monitor that dies before printing
-    leaves the message leased, the lease runs out, and it is delivered again. A message already printed is
-    never printed again; after a lost ack only the ack is resent."""
+    Each printed line wakes the session: the plugin monitor prints plain text, and the hooks module (which passes
+    sid and cwd, and jsonl=True) reads {"id", "project", "text"} lines and submits each one as a prompt at once,
+    the way Carat's listener does. Ack only after the line is out: a monitor that dies before printing leaves the
+    message leased, the lease runs out, and it is delivered again. A message already printed is never printed
+    again; after a lost ack only the ack is resent."""
     out = out or sys.stdout
-    sid = session_id()
+    sid = sid or session_id()
     owner = os.environ.get("CLAUDE_PID")
-    cwd = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    cwd = cwd or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     if not sid:
         print("decision-pack monitor: no main-session CLAUDE_CODE_SESSION_ID (a child session, or none); nothing to watch",
               file=sys.stderr)
@@ -243,7 +245,10 @@ def monitor(out=None, stop=None):
                         if not mid or not text:
                             continue
                         if mid not in printed:
-                            print(" ".join(str(text).split()), file=out, flush=True)
+                            flat = " ".join(str(text).split())
+                            if jsonl:
+                                flat = json.dumps({"id": mid, "project": m.get("project"), "text": flat}, ensure_ascii=False)
+                            print(flat, file=out, flush=True)
                             printed.add(mid)
                         for _ in range(3):
                             try:

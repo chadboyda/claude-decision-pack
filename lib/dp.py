@@ -2308,7 +2308,7 @@ def cmd_serve(a):
 
 def cmd_monitor(a):
     import daemon_ctl
-    sys.exit(daemon_ctl.monitor())
+    sys.exit(daemon_ctl.monitor(sid=a.session, cwd=a.cwd, jsonl=a.jsonl))
 
 
 def cmd_ctl(a):
@@ -2460,7 +2460,9 @@ def main(argv=None):
     p = sub.add_parser("ensure", help="start the local daemon if it is not running")
     p.add_argument("--quiet", action="store_true"); p.set_defaults(fn=cmd_ensure)
     p = sub.add_parser("serve", help="run the daemon in the foreground"); p.set_defaults(fn=cmd_serve)
-    p = sub.add_parser("monitor", help="plugin monitor: one line per answer for this session")
+    p = sub.add_parser("monitor", help="one line per answer for this session, as it is saved")
+    p.add_argument("--session", help="the session to watch (default: this process's Claude session)")
+    p.add_argument("--cwd"); p.add_argument("--jsonl", action="store_true", help="JSON lines, for the hooks module")
     p.set_defaults(fn=cmd_monitor)
     p = sub.add_parser("ctl", help="the mod's calls to the daemon")
     p.add_argument("what", choices=["msg-claim", "msg-ack", "msg-status", "hello", "adopt"])
