@@ -1,0 +1,726 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-07T23:59:50+00:00",
+  "title": "Design System: Decision Pack",
+  "extensions": {
+    "colorMeta": {
+      "ground": {
+        "role": "neutral",
+        "displayName": "Zinc Ground",
+        "canonical": "#f6f6f7",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252526",
+          "#424243",
+          "#616162",
+          "#828283",
+          "#a5a5a6",
+          "#c9c9ca",
+          "#eeeeef"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Card White",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "raised": {
+        "role": "neutral",
+        "displayName": "Raised Zinc",
+        "canonical": "#f9f9fa",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252526",
+          "#424243",
+          "#616162",
+          "#828283",
+          "#a5a5a6",
+          "#c9c9ca",
+          "#eeeeef"
+        ]
+      },
+      "ink": {
+        "role": "primary",
+        "displayName": "Inverted Ink",
+        "canonical": "#0b0b0c",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#252526",
+          "#424243",
+          "#616162",
+          "#828283",
+          "#a5a5a6",
+          "#c9c9ca",
+          "#eeeeef"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted Zinc",
+        "canonical": "#62626b",
+        "tonalRamp": [
+          "#0b0b0f",
+          "#24242c",
+          "#414149",
+          "#606069",
+          "#81818b",
+          "#a4a4ae",
+          "#c8c8d2",
+          "#eeeef4"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#e5e5e8",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#252527",
+          "#424244",
+          "#616163",
+          "#828285",
+          "#a5a5a7",
+          "#c9c9cc",
+          "#eeeef0"
+        ]
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Strong Hairline",
+        "canonical": "#d6d6db",
+        "tonalRamp": [
+          "#0b0b0d",
+          "#252528",
+          "#414146",
+          "#616165",
+          "#828286",
+          "#a4a4a9",
+          "#c8c8cd",
+          "#eeeef1"
+        ]
+      },
+      "inverse-fg": {
+        "role": "neutral",
+        "displayName": "Inverse Text",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "press-tint": {
+        "role": "neutral",
+        "displayName": "Press Tint",
+        "canonical": "#f1f1f3",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#252526",
+          "#424243",
+          "#616163",
+          "#828284",
+          "#a5a5a7",
+          "#c9c9cb",
+          "#eeeeef"
+        ]
+      },
+      "state-blue": {
+        "role": "secondary",
+        "displayName": "State Blue",
+        "canonical": "#2563eb",
+        "tonalRamp": [
+          "#010040",
+          "#01008b",
+          "#0029b1",
+          "#1451d8",
+          "#3777ff",
+          "#599dff",
+          "#7cc3ff",
+          "#c0eeff"
+        ]
+      },
+      "warn": {
+        "role": "status",
+        "displayName": "Pending Amber",
+        "canonical": "#b45309",
+        "tonalRamp": [
+          "#240000",
+          "#550000",
+          "#7a1b00",
+          "#9f4000",
+          "#c56323",
+          "#ed864b",
+          "#ffab70",
+          "#ffdebb"
+        ]
+      },
+      "warn-soft": {
+        "role": "status",
+        "displayName": "Amber Wash",
+        "canonical": "#fef3e2",
+        "tonalRamp": [
+          "#0f0a05",
+          "#2c2417",
+          "#494133",
+          "#696051",
+          "#8b8172",
+          "#aea494",
+          "#d2c8b7",
+          "#f4eee3"
+        ]
+      },
+      "bad": {
+        "role": "status",
+        "displayName": "Needs-Tap Red",
+        "canonical": "#dc2626",
+        "tonalRamp": [
+          "#2f0000",
+          "#6b0000",
+          "#940000",
+          "#bd0000",
+          "#e73430",
+          "#ff5f54",
+          "#ff8778",
+          "#ffcdbf"
+        ]
+      },
+      "bad-soft": {
+        "role": "status",
+        "displayName": "Red Wash",
+        "canonical": "#fdecec",
+        "tonalRamp": [
+          "#100909",
+          "#2e2222",
+          "#4b3e3e",
+          "#6b5d5d",
+          "#8d7e7e",
+          "#b0a1a1",
+          "#d5c5c5",
+          "#f6ecec"
+        ]
+      },
+      "ok": {
+        "role": "status",
+        "displayName": "Decided Green",
+        "canonical": "#16a34a",
+        "tonalRamp": [
+          "#001400",
+          "#003700",
+          "#005700",
+          "#007920",
+          "#029d44",
+          "#44c167",
+          "#6de78a",
+          "#beffca"
+        ]
+      },
+      "callout-red": {
+        "role": "tertiary",
+        "displayName": "Callout Red",
+        "canonical": "#e5484d",
+        "tonalRamp": [
+          "#2c0000",
+          "#650000",
+          "#8d0000",
+          "#b60d26",
+          "#de4148",
+          "#ff6969",
+          "#ff8f8c",
+          "#ffd0ca"
+        ]
+      },
+      "ground-dark": {
+        "role": "neutral",
+        "displayName": "Zinc Ground (dark)",
+        "canonical": "#09090a",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#252526",
+          "#424243",
+          "#616162",
+          "#828284",
+          "#a5a5a6",
+          "#c9c9ca",
+          "#eeeeef"
+        ]
+      },
+      "surface-dark": {
+        "role": "neutral",
+        "displayName": "Card Graphite",
+        "canonical": "#111113",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#252527",
+          "#424244",
+          "#616163",
+          "#828285",
+          "#a5a5a7",
+          "#c9c9cc",
+          "#eeeef0"
+        ]
+      },
+      "raised-dark": {
+        "role": "neutral",
+        "displayName": "Raised Zinc (dark)",
+        "canonical": "#17171a",
+        "tonalRamp": [
+          "#0b0b0d",
+          "#252528",
+          "#424245",
+          "#616164",
+          "#828286",
+          "#a4a4a9",
+          "#c9c9cd",
+          "#eeeef1"
+        ]
+      },
+      "ink-dark": {
+        "role": "primary",
+        "displayName": "Inverted Ink (dark)",
+        "canonical": "#ededef",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#252526",
+          "#424243",
+          "#616163",
+          "#828284",
+          "#a5a5a7",
+          "#c9c9cb",
+          "#eeeeef"
+        ]
+      },
+      "muted-dark": {
+        "role": "neutral",
+        "displayName": "Muted Zinc (dark)",
+        "canonical": "#8e8e98",
+        "tonalRamp": [
+          "#0b0b0f",
+          "#24242c",
+          "#41414a",
+          "#606069",
+          "#81818b",
+          "#a4a4ae",
+          "#c8c8d3",
+          "#eeeef4"
+        ]
+      },
+      "line-dark": {
+        "role": "neutral",
+        "displayName": "Hairline (dark)",
+        "canonical": "#222226",
+        "tonalRamp": [
+          "#0b0b0d",
+          "#252529",
+          "#414146",
+          "#616165",
+          "#828287",
+          "#a4a4aa",
+          "#c8c8ce",
+          "#eeeef1"
+        ]
+      },
+      "line-strong-dark": {
+        "role": "neutral",
+        "displayName": "Strong Hairline (dark)",
+        "canonical": "#2e2e34",
+        "tonalRamp": [
+          "#0b0b0e",
+          "#24242a",
+          "#414148",
+          "#606067",
+          "#818189",
+          "#a4a4ac",
+          "#c8c8d0",
+          "#eeeef3"
+        ]
+      },
+      "press-tint-dark": {
+        "role": "neutral",
+        "displayName": "Press Tint (dark)",
+        "canonical": "#1c1c20",
+        "tonalRamp": [
+          "#0b0b0d",
+          "#252529",
+          "#414146",
+          "#616165",
+          "#828287",
+          "#a4a4aa",
+          "#c8c8ce",
+          "#eeeef1"
+        ]
+      },
+      "state-blue-dark": {
+        "role": "secondary",
+        "displayName": "State Blue (dark)",
+        "canonical": "#60a5fa",
+        "tonalRamp": [
+          "#00062e",
+          "#001c67",
+          "#003f8b",
+          "#1961b0",
+          "#3f83d6",
+          "#62a7fd",
+          "#86cdff",
+          "#c8f2ff"
+        ]
+      },
+      "warn-dark": {
+        "role": "status",
+        "displayName": "Pending Amber (dark)",
+        "canonical": "#f5a524",
+        "tonalRamp": [
+          "#210000",
+          "#4f0200",
+          "#712a00",
+          "#954c00",
+          "#ba6e00",
+          "#e09200",
+          "#ffb63e",
+          "#ffe5a7"
+        ]
+      },
+      "warn-soft-dark": {
+        "role": "status",
+        "displayName": "Amber Wash (dark)",
+        "canonical": "#2b1f0a",
+        "tonalRamp": [
+          "#100a02",
+          "#2f230e",
+          "#4d402a",
+          "#6d5f49",
+          "#8f8069",
+          "#b2a38a",
+          "#d7c7ae",
+          "#f7edde"
+        ]
+      },
+      "bad-dark": {
+        "role": "status",
+        "displayName": "Needs-Tap Red (dark)",
+        "canonical": "#f87171",
+        "tonalRamp": [
+          "#280000",
+          "#5e0000",
+          "#840012",
+          "#ac2933",
+          "#d35053",
+          "#fc7474",
+          "#ff9997",
+          "#ffd4d0"
+        ]
+      },
+      "bad-soft-dark": {
+        "role": "status",
+        "displayName": "Red Wash (dark)",
+        "canonical": "#2c1414",
+        "tonalRamp": [
+          "#140707",
+          "#361d1d",
+          "#553a39",
+          "#765958",
+          "#997978",
+          "#bd9c9b",
+          "#e2c0be",
+          "#fee9e8"
+        ]
+      },
+      "ok-dark": {
+        "role": "status",
+        "displayName": "Decided Green (dark)",
+        "canonical": "#4ade80",
+        "tonalRamp": [
+          "#001500",
+          "#003800",
+          "#005900",
+          "#007b21",
+          "#009f45",
+          "#23c468",
+          "#58ea8b",
+          "#b7ffca"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "The question on an open card; 1.22rem on phone."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Header title and option labels."
+      },
+      "body-strong": {
+        "displayName": "Body Strong",
+        "purpose": "Why line and pick reason."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Values in context, facts and evidence."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Row labels and section headings, muted."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Ids, counts, captions, jump links, keycaps."
+      }
+    },
+    "shadows": [
+      {
+        "name": "card",
+        "value": "0 0 0 1px #e5e5e8, 0 1px 2px rgba(11,11,12,.04), 0 12px 32px -16px rgba(11,11,12,.12)",
+        "purpose": "Cards, banners, sheet, skeleton (light)."
+      },
+      {
+        "name": "card-dark",
+        "value": "0 0 0 1px #222226, inset 0 1px 0 rgba(255,255,255,.03), 0 16px 40px -20px rgba(0,0,0,.7)",
+        "purpose": "Cards, banners, sheet, skeleton (dark)."
+      },
+      {
+        "name": "ring",
+        "value": "inset 0 0 0 1px #e5e5e8",
+        "purpose": "Grouped containers, chip row, pick reason, picture well, segmented tracks."
+      },
+      {
+        "name": "lift",
+        "value": "0 0 0 1px #e5e5e8, 0 1px 2px rgba(0,0,0,.08)",
+        "purpose": "Active segment in a segmented control."
+      },
+      {
+        "name": "toast",
+        "value": "0 12px 40px -12px rgba(0,0,0,.45)",
+        "purpose": "Send toast only."
+      },
+      {
+        "name": "selected-ring",
+        "value": "inset 0 0 0 2px #2563eb",
+        "purpose": "Selected answer or escape; replaces the hairline ring without layout shift."
+      },
+      {
+        "name": "status-halo",
+        "value": "0 0 0 3px color-mix(in srgb, <status> 18%, transparent)",
+        "purpose": "Halo around a 6px status dot (20% for needs-your-tap)."
+      },
+      {
+        "name": "input-focus",
+        "value": "0 0 0 3px color-mix(in srgb, #2563eb 22%, transparent)",
+        "purpose": "Note textarea focus glow with a blue border."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-press",
+        "value": "cubic-bezier(.2,.8,.2,1)",
+        "purpose": "The single easing curve for every transition and enter."
+      },
+      {
+        "name": "press",
+        "value": "transform scale(.96) 150ms",
+        "purpose": "Compact buttons on press; full-width rows tint instead."
+      },
+      {
+        "name": "row-tint",
+        "value": "background-color, box-shadow 160ms",
+        "purpose": "Answer row hover, press and selection."
+      },
+      {
+        "name": "enter",
+        "value": "opacity 0 and translateY(-4px) to rest, 200ms, once",
+        "purpose": "Only the panel just opened (evidence body, note)."
+      },
+      {
+        "name": "chevron",
+        "value": "rotate(180deg) 200ms",
+        "purpose": "Evidence Show/Hide chevron."
+      },
+      {
+        "name": "toast-in",
+        "value": "opacity 0 and translateY(12px) to rest, 320ms",
+        "purpose": "Send toast appearing."
+      },
+      {
+        "name": "skeleton",
+        "value": "opacity to .55, 1.4s ease-in-out infinite alternate",
+        "purpose": "Loading placeholders."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "no animation, no transition, no press transform",
+        "purpose": "prefers-reduced-motion: reduce."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "narrow-evidence",
+        "value": "420px"
+      },
+      {
+        "name": "escape-stack",
+        "value": "520px"
+      },
+      {
+        "name": "sheet-center",
+        "value": "700px"
+      },
+      {
+        "name": "desktop-grid",
+        "value": "900px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Answer Group with Pick",
+      "kind": "custom",
+      "refersTo": "answer-pick",
+      "description": "One ruled answer list; the pick is the only inverted row, a selected row rings blue.",
+      "html": "<div class=\"ds-opts\"><button class=\"ds-opt ds-rec\"><span class=\"ds-k\">A</span><span><span class=\"ds-b\">Run holdout</span><span class=\"ds-r\">Hide it for a random tenth for four weeks.</span><span class=\"ds-u\"><b>My pick</b> · Easy to undo</span></span></button><button class=\"ds-opt\" aria-pressed=\"true\"><span class=\"ds-k\">B</span><span><span class=\"ds-b\">No holdout</span><span class=\"ds-r\">Keep judging by link sales only.</span><span class=\"ds-u\">Easy to undo</span></span></button><button class=\"ds-opt\"><span class=\"ds-k\">C</span><span><span class=\"ds-b\">Ask again next week</span><span class=\"ds-r\">Wait for more data.</span></span></button></div>",
+      "css": ".ds-opts{display:grid;border-radius:12px;box-shadow:inset 0 0 0 1px #e5e5e8;overflow:hidden;background:#fff;font:15px/1.55 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#0b0b0c;max-width:420px}.ds-opt{display:grid;grid-template-columns:24px 1fr;gap:14px;align-items:start;min-height:60px;width:100%;text-align:left;padding:14px 16px;border:0;border-top:1px solid #e5e5e8;background:transparent;color:inherit;font:inherit;cursor:pointer;transition:background-color .16s cubic-bezier(.2,.8,.2,1),box-shadow .16s cubic-bezier(.2,.8,.2,1)}.ds-opt:first-child{border-top:0}.ds-opt:hover{background:#f9f9fa}.ds-opt:active{background:#f1f1f3}.ds-opt:focus-visible{outline:2px solid #2563eb;outline-offset:2px}.ds-k{display:grid;place-items:center;width:22px;height:22px;margin-top:1px;border-radius:6px;border:1px solid #d6d6db;background:#f9f9fa;font:600 .72rem ui-monospace,'SF Mono',Menlo,monospace;color:#62626b}.ds-b{display:block;font-weight:600;font-size:.95rem;letter-spacing:-.01em}.ds-r{display:block;font-size:.88rem;color:#62626b;margin-top:2px}.ds-u{display:block;margin-top:4px;font-size:.74rem;font-weight:500;color:#62626b}.ds-rec{background:#0b0b0c;color:#fff}.ds-rec+.ds-opt{border-top-color:transparent}.ds-rec:hover{background:#0b0b0c;opacity:.94}.ds-rec .ds-k{background:transparent;color:#fff;border-color:rgba(255,255,255,.35)}.ds-rec .ds-r{color:rgba(255,255,255,.78)}.ds-rec .ds-u{color:rgba(255,255,255,.62)}.ds-rec .ds-u b{color:#fff}.ds-opt[aria-pressed=true]{box-shadow:inset 0 0 0 2px #2563eb}.ds-opt[aria-pressed=true] .ds-k{background:#2563eb;border-color:#2563eb;color:#fff}"
+    },
+    {
+      "name": "Chip Row",
+      "kind": "chip",
+      "refersTo": "chip-row",
+      "description": "One joined, ruled row of status chips; status is a dot; the id is mono and dotless.",
+      "html": "<div class=\"ds-chips\"><span class=\"ds-chip ds-id\">Q-46</span><span class=\"ds-chip ds-easy\">Easy to undo</span><span class=\"ds-chip ds-hard\">Hard to undo</span><span class=\"ds-chip ds-tap\">Needs your tap</span></div>",
+      "css": ".ds-chips{display:inline-flex;border-radius:8px;box-shadow:inset 0 0 0 1px #e5e5e8;overflow:hidden;font:500 .74rem system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}.ds-chip{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 10px 0 9px;border-left:1px solid #e5e5e8;color:#62626b;white-space:nowrap}.ds-chip:first-child{border-left:0}.ds-chip::before{content:'';width:6px;height:6px;border-radius:50%;background:#d6d6db}.ds-id{font:500 .76rem ui-monospace,'SF Mono',Menlo,monospace;color:#0b0b0c;background:#f9f9fa;padding:0 10px}.ds-id::before{display:none}.ds-easy::before{background:#16a34a}.ds-hard{background:#fef3e2;color:#b45309}.ds-hard::before{background:#b45309}.ds-tap{color:#0b0b0c}.ds-tap::before{background:#dc2626;box-shadow:0 0 0 3px rgba(220,38,38,.2)}"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Ink fill; page-level actions only (Take all, sheet primary).",
+      "html": "<button class=\"ds-btn-primary\">Take all 4 picks</button>",
+      "css": ".ds-btn-primary{min-height:44px;padding:0 16px;border-radius:10px;border:0;background:#0b0b0c;color:#fff;font:600 .88rem system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;box-shadow:0 1px 2px rgba(0,0,0,.12);cursor:pointer;transition:transform .15s cubic-bezier(.2,.8,.2,1),opacity .15s cubic-bezier(.2,.8,.2,1)}.ds-btn-primary:hover{opacity:.9}.ds-btn-primary:active{transform:scale(.96)}.ds-btn-primary:focus-visible{outline:2px solid #2563eb;outline-offset:2px}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Surface fill with a hairline; standalone actions with clear space around them.",
+      "html": "<button class=\"ds-btn-secondary\">Change answer</button>",
+      "css": ".ds-btn-secondary{min-height:44px;padding:0 14px;border:1px solid #e5e5e8;border-radius:10px;background:#fff;color:#0b0b0c;font:500 .86rem system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;cursor:pointer;transition:transform .15s cubic-bezier(.2,.8,.2,1),background-color .15s cubic-bezier(.2,.8,.2,1),border-color .15s cubic-bezier(.2,.8,.2,1)}.ds-btn-secondary:hover{background:#f9f9fa;border-color:#d6d6db}.ds-btn-secondary:active{transform:scale(.96)}.ds-btn-secondary:focus-visible{outline:2px solid #2563eb;outline-offset:2px}"
+    },
+    {
+      "name": "Clamped Row with More",
+      "kind": "custom",
+      "refersTo": "more-link",
+      "description": "Label/value row; why and risk clamp to two lines with a blue More.",
+      "html": "<div class=\"ds-row\"><span class=\"ds-lab\">Why it's here</span><span class=\"ds-val\">Play links show only a small share of partner-link sales, so link tracking alone cannot tell whether the plays cause sales or only follow the partners who already sell well.</span><button class=\"ds-more\">More</button></div>",
+      "css": ".ds-row{display:grid;grid-template-columns:8rem minmax(0,1fr);gap:4px 20px;padding:11px 0;font:15px/1.55 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#0b0b0c;max-width:520px}.ds-lab{grid-row:1/span 2;font-size:.8rem;font-weight:500;color:#62626b;padding-top:.1em}.ds-val{font-size:.98rem;font-weight:500;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.ds-more{justify-self:start;min-height:32px;margin:-2px 0 -8px -8px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:#2563eb;font:500 .84rem system-ui,sans-serif;cursor:pointer}.ds-more:hover{background:#f9f9fa}.ds-more:focus-visible{outline:2px solid #2563eb;outline-offset:2px}"
+    },
+    {
+      "name": "Evidence Toggle",
+      "kind": "custom",
+      "refersTo": "evidence-toggle",
+      "description": "Closed by default; full-width row with a one-line summary and Show control.",
+      "html": "<button class=\"ds-ev\" aria-expanded=\"false\"><span class=\"ds-t\">Evidence</span><span class=\"ds-s\">3 sources, 2 screenshots, checked against the live page</span><span class=\"ds-o\">Show <svg width=\"12\" height=\"12\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><path d=\"M2 4l4 4 4-4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></span></button>",
+      "css": ".ds-ev{display:flex;align-items:center;gap:12px;width:100%;max-width:560px;min-height:48px;padding:6px 0;border:0;border-top:1px solid #e5e5e8;background:transparent;text-align:left;color:#0b0b0c;font:15px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;cursor:pointer}.ds-t{flex:none;font-weight:600;font-size:.88rem}.ds-s{flex:1;min-width:0;color:#62626b;font-size:.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ds-o{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 10px 0 12px;border:1px solid #e5e5e8;border-radius:8px;font-size:.8rem;font-weight:500;transition:transform .15s cubic-bezier(.2,.8,.2,1),background-color .15s cubic-bezier(.2,.8,.2,1)}.ds-ev:hover .ds-o{border-color:#d6d6db;background:#f9f9fa}.ds-ev:active .ds-o{transform:scale(.96)}.ds-ev svg{transition:transform .2s cubic-bezier(.2,.8,.2,1)}.ds-ev[aria-expanded=true] svg{transform:rotate(180deg)}.ds-ev:focus-visible{outline:2px solid #2563eb;outline-offset:2px}"
+    },
+    {
+      "name": "Jump Strip",
+      "kind": "nav",
+      "refersTo": "chip-row",
+      "description": "One ruled container of mono links, each with a status dot.",
+      "html": "<nav class=\"ds-strip\"><a href=\"#\">Q-44 <i class=\"ds-dot ds-ok\"></i></a><a href=\"#\">Q-45 <i class=\"ds-dot\"></i></a><a href=\"#\">Q-46 <i class=\"ds-dot ds-blue\"></i></a></nav>",
+      "css": ".ds-strip{display:inline-flex;border-radius:10px;box-shadow:inset 0 0 0 1px #e5e5e8;background:#fff;overflow:hidden}.ds-strip a{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 12px;border-left:1px solid #e5e5e8;color:#62626b;text-decoration:none;font:500 .76rem ui-monospace,'SF Mono',Menlo,monospace}.ds-strip a:first-child{border-left:0}.ds-strip a:hover{background:#f9f9fa;color:#0b0b0c}.ds-strip a:focus-visible{outline:2px solid #2563eb;outline-offset:-2px}.ds-dot{width:6px;height:6px;border-radius:50%;background:#b45309;box-shadow:0 0 0 3px rgba(180,83,9,.18)}.ds-ok{background:#16a34a;box-shadow:0 0 0 3px rgba(22,163,74,.18)}.ds-blue{background:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.18)}"
+    },
+    {
+      "name": "Segmented Control",
+      "kind": "custom",
+      "refersTo": "segmented",
+      "description": "Raised track; the active segment lifts onto surface.",
+      "html": "<div class=\"ds-seg\"><button aria-pressed=\"true\">Today</button><button aria-pressed=\"false\">After</button><button aria-pressed=\"false\">Both</button></div>",
+      "css": ".ds-seg{display:inline-flex;gap:2px;padding:3px;border-radius:10px;background:#f9f9fa;box-shadow:inset 0 0 0 1px #e5e5e8}.ds-seg button{min-height:38px;min-width:44px;padding:0 12px;border:0;border-radius:7px;background:transparent;color:#62626b;font:500 .82rem system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;cursor:pointer;transition:transform .15s cubic-bezier(.2,.8,.2,1),background-color .15s cubic-bezier(.2,.8,.2,1)}.ds-seg button:hover{color:#0b0b0c}.ds-seg button:active{transform:scale(.96)}.ds-seg button[aria-pressed=true]{background:#fff;color:#0b0b0c;box-shadow:0 0 0 1px #e5e5e8,0 1px 2px rgba(0,0,0,.08)}.ds-seg button:focus-visible{outline:2px solid #2563eb;outline-offset:2px}"
+    },
+    {
+      "name": "Send Toast",
+      "kind": "custom",
+      "refersTo": "send-toast",
+      "description": "Floating ink bar that collects answers; its button is the inverse of the bar.",
+      "html": "<div class=\"ds-toast\"><span>2 answers ready</span><button>Send answers</button></div>",
+      "css": ".ds-toast{display:flex;align-items:center;justify-content:space-between;gap:12px;width:min(560px,100%);padding:8px 8px 8px 18px;border-radius:14px;background:#0b0b0c;color:#fff;box-shadow:0 12px 40px -12px rgba(0,0,0,.45);font:.88rem system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;animation:ds-toast .32s cubic-bezier(.2,.8,.2,1) both}.ds-toast button{min-height:44px;padding:0 18px;border-radius:9px;border:0;background:#fff;color:#0b0b0c;font:600 .88rem system-ui,sans-serif;cursor:pointer;transition:transform .15s cubic-bezier(.2,.8,.2,1)}.ds-toast button:active{transform:scale(.96)}.ds-toast button:focus-visible{outline:2px solid #60a5fa;outline-offset:2px}@keyframes ds-toast{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}@media (prefers-reduced-motion:reduce){.ds-toast{animation:none}}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Review Console",
+    "overview": "The page behaves like a code-review tool the reader already trusts: zinc neutrals, 1px rules, a soft layered shadow, mono for anything machine-made (ids, counts, captions, option keys). The chrome stays quiet so that exactly one thing per card is loud: the inverted pick row. Everything else is gray, ruled, and aligned on label/value rows.\n\nDensity is high but legible. Cards are generous (28 to 32px padding, 24px apart); inside them, information sits in ruled rows rather than boxes. Light and dark are peers: the same roles invert, and the pick flips from black-on-white to white-on-black with the theme. The reader decides in short bursts on a 1440 desktop and a 390 phone, so the phone reorders the card into reading order rather than shrinking the desktop grid.\n\nConfirmed rejections: AI gradients, glassmorphism, tinted brand panels used as decoration, loose pill clusters, color used as ornament.",
+    "keyCharacteristics": [
+      "Monochrome zinc chrome; ink is the primary, blue is state.",
+      "One inverted element per card: the pick.",
+      "Status is a 6px dot with a soft halo, never a filled badge.",
+      "Tight clusters become one rounded container with 1px ruled insides.",
+      "Mono for ids, counts, captions and keycaps.",
+      "Context stays on the card face; only evidence folds away."
+    ],
+    "rules": [
+      {
+        "name": "The One Inversion Rule",
+        "body": "The pick is the only inverted element on a card. No other row, chip or panel takes the ink fill; the page-level Take all and the floating send toast are the only other ink surfaces, and both sit outside the cards.",
+        "section": "colors"
+      },
+      {
+        "name": "The Blue Is State Rule",
+        "body": "Blue marks selection, links, focus, More, and the After side of a comparison. It never decorates, never fills a panel, and never colors a heading.",
+        "section": "colors"
+      },
+      {
+        "name": "The Dot Rule",
+        "body": "Status is a 6px dot with a 3px halo at 18 to 20% of its own color (inactive: strong hairline, no halo). Status never becomes a filled pill or a colored card.",
+        "section": "colors"
+      },
+      {
+        "name": "The Machine Text Rule",
+        "body": "Anything a machine generated or a finger presses as a key (ids, counts, captions, option letters) is mono; everything a person reads as prose is the UI stack.",
+        "section": "typography"
+      },
+      {
+        "name": "The Ring Not Border Rule",
+        "body": "Container edges are 1px rings (box-shadow), so a selection ring of 2px blue can replace them without shifting layout.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Clear Space Rule",
+        "body": "A standalone rounded corner needs about 24px of clear space around it. Elements that sit closer than that do not each get rounded: they join into one rounded container and are separated inside by 1px rules, with square inner corners. The jump strip, the chip row, the answer list, the escape row, the today/after pair, the picture controls and the decided log all follow this.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "**Do** keep exactly one inverted row per card: the pick.",
+      "**Do** use blue only for selection, links, focus, More and After.",
+      "**Do** show status as a 6px dot with a 3px halo of its own color.",
+      "**Do** give any standalone rounded corner about 24px of clear space; join tighter clusters into one rounded container with 1px ruled insides.",
+      "**Do** clamp why and risk to two lines with More (risk to one line on phone), and leave all other context on the card face.",
+      "**Do** start evidence closed with a one-line summary visible.",
+      "**Do** set ids, counts, captions and keycaps in mono with tabular numerals.",
+      "**Do** keep targets at 44px or more, a visible 2px blue focus outline, and reduced motion honored (no transforms, animations or transitions).",
+      "**Do** use the 0.2, 0.8, 0.2, 1 press curve: 150ms for press, 160ms for row tint, 200ms for enters."
+    ],
+    "donts": [
+      "**Don't** fill a second element with ink on a card, or invert a chip, label or panel.",
+      "**Don't** use blue for headings, decoration or tinted panels.",
+      "**Don't** render status as a filled pill or colored card.",
+      "**Don't** place separately rounded buttons or chips a few pixels apart.",
+      "**Don't** hide why, today/after or risk behind a disclosure.",
+      "**Don't** open evidence by default.",
+      "**Don't** use gradients, glass blur or a brand color as decoration.",
+      "**Don't** pre-select the pick."
+    ]
+  }
+}
