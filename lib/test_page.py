@@ -51,6 +51,10 @@ window.DP_SERVER = {token:"tok", project:"sample", base:"/p/sample/", timezone:"
       var id = decodeURIComponent(path.split("/responses/")[1]), body = JSON.parse(o.body);
       window.DP_WRITES.push(["responses/" + id, body.data]);
       versions[id] = (versions[id] || 0) + 1;
+      if (window.DP_ECHO){  /* the real daemon's SSE echo can beat the PUT reply */
+        var es = window.DP_ES[window.DP_ES.length - 1];
+        es.emit("response", {id:id, version:versions[id], data:JSON.parse(JSON.stringify(body.data))}, 100 + versions[id]);
+      }
       return reply(200, {version:versions[id]});
     }
     if (/\/listening$/.test(path)) return reply(200, {listening:window.DP_LISTENING});
@@ -475,7 +479,7 @@ class TestPage(unittest.TestCase):
             self.assertIn("did not answer", card.locator(".unsaved").inner_text())
             self.assertEqual(card.locator(".chip.notsaved").inner_text(), "Not saved")
             self.assertNotIn("Sent to Claude", card.inner_text())
-            self.assertNotIn("sent to Claude", pg.inner_text("#sendbar") if pg.locator("#sendbar").is_visible() else "")
+            self.assertNotIn("sent to Claude", pg.evaluate("document.getElementById('sendtext').textContent"))
             pg.evaluate(self.REWRITE_Q1, 2)  # the session rewrites the card meanwhile
             pg.wait_for_function("document.querySelector('#d-Q-1 h2').textContent.indexOf('rewritten') >= 0", timeout=3000)
             self.assertIn("on version 1 of this card", pg.locator("#d-Q-1 .unsaved").inner_text())
@@ -487,6 +491,48 @@ class TestPage(unittest.TestCase):
             pg.wait_for_function("!document.querySelector('#d-Q-1 .unsaved')", timeout=3000)
             self.assertIn("You answered version 1 of this card", pg.inner_text("#d-Q-1"))  # never invisible
             self.assertEqual(pg._errors, [])
+        finally:
+            ctx.close()
+
+    def test_space_held_across_a_rewrite_still_answers(self):
+        """Space clicks a button on keyup, so a rebuild between keydown and keyup must wait too."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.locator("#d-Q-1 button.opt").nth(1).focus()
+            pg.keyboard.down(" ")
+            pg.evaluate(self.REWRITE_Q1, 2)
+            pg.wait_for_timeout(100)
+            pg.keyboard.up(" ")
+            pg.wait_for_function("window.DP_WRITES.length === 1", timeout=3000)
+            self.assertEqual(pg.evaluate("window.DP_WRITES")[0][1]["choice_key"], "B")
+        finally:
+            ctx.close()
+
+    def test_server_echo_before_reply_still_confirms(self):
+        """The daemon's SSE echo of a write can arrive before the PUT reply; the answer still ends up confirmed."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("window.DP_ECHO = true")
+            pg.locator("#d-Q-1 button.opt").nth(1).click()
+            pg.wait_for_function("window.DP_WRITES.length === 1", timeout=3000)
+            pg.wait_for_timeout(300)
+            self.assertEqual(pg.locator("#d-Q-1 .chip.saved").inner_text(), "Sent to Claude")
+            self.assertNotIn("Saving", pg.inner_text("#d-Q-1"))
+        finally:
+            ctx.close()
+
+    def test_newer_answer_replaces_a_failed_one(self):
+        """Not saved on B, then the user taps A: A saves and the Not saved block goes away."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("window.DP_PUT_STATUS = 500")
+            pg.locator("#d-Q-1 button.opt").nth(1).click()
+            pg.wait_for_selector("#d-Q-1 .unsaved", timeout=3000)
+            pg.evaluate("window.DP_PUT_STATUS = 0")
+            pg.locator("#d-Q-1 button.opt").nth(0).click()
+            pg.wait_for_function("window.DP_WRITES.length === 1", timeout=3000)
+            pg.wait_for_function("!document.querySelector('#d-Q-1 .unsaved')", timeout=3000)
+            self.assertEqual(pg.evaluate("window.DP_WRITES")[0][1]["choice_key"], "A")
         finally:
             ctx.close()
 
@@ -510,8 +556,8 @@ class TestPage(unittest.TestCase):
         finally:
             ctx.close()
 
-    def test_route_poll_rebuild_does_not_eat_a_held_click(self):
-        """The 15 s session poll rebuilds the page too; a press held across it still answers."""
+    def test_meta_rebuild_does_not_eat_a_held_click(self):
+        """Any rebuild (here a pack meta event; the 15 s session poll is the same render) held across a press still answers."""
         ctx, pg = self.page(self.live, 1440)
         try:
             b = pg.locator("#d-Q-1 button.opt").nth(1).bounding_box()

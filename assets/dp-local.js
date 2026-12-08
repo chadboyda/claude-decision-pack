@@ -35,6 +35,7 @@
     }).then(function(r){
       if (r.status === 403 && !retried){
         return fetch("/api/token", {credentials:"same-origin", cache:"no-store"}).then(function(t){ return t.json(); })
+          .catch(function(){ throw Object.assign(new Error("the decision server did not answer"), {code:"unavailable", status:0}); })
           .then(function(j){ if (j && j.token) token = j.token; return req(method, path, body, ctype, true); });
       }
       return r.text().then(function(txt){

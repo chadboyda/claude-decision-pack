@@ -261,6 +261,14 @@ class TestFlow(DaemonCase):
         self.assertEqual(store.read_response(dp.pack_dir("sample"), "Q-2")["data"]["choice_key"], "A")
         self.assertEqual([m["payload"]["ids"] for m in self.app.queue.pending()], [["Q-2"]])
 
+    def test_identical_resend_is_queued_again(self):
+        """Send again after a write whose reply was lost re-sends the same doc: it reaches the session again."""
+        self.answer("Q-1", "A")
+        self.app.queue.mark_synced(self.app.queue.answer_marks("sample"))
+        data = store.read_response(dp.pack_dir("sample"), "Q-1")["data"]
+        self.assertEqual(self.req("PUT", "/api/p/sample/responses/Q-1", {"data": data}, self.page_headers())[0], 200)
+        self.assertEqual([m["payload"]["ids"] for m in self.app.queue.pending()], [["Q-1"]])
+
     def test_refused_answer_is_logged(self):
         """A write the daemon refuses goes to daemon.log with its reason, so a lost answer is never invisible."""
         out = io.StringIO()

@@ -815,7 +815,9 @@ class Handler(BaseHTTPRequestHandler):
         data["received_at"] = dp.iso(dp.now_utc())
         data["answered_by"] = "local"
         version = store.put_response(ps.pdir, did, data, if_version=iv)
-        if not store.only_sent_at_changed(old, data):
+        # Skip only a real sent_at stamp. An identical resend (Send again after a write that failed after the file
+        # was saved) is queued again, so an answer is never saved without reaching the session.
+        if not (store.only_sent_at_changed(old, data) and (old or {}).get("sent_at") != data.get("sent_at")):
             self.app.queue.add_answer(ps.project, did, cwd=(ps.raw.get("local") or {}).get("cwd"))
         self.app.changed.set()
         return self._send(200, {"version": version})

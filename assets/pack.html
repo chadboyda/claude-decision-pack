@@ -357,6 +357,7 @@ h2.sect{font-size:.82rem;font-weight:600;color:var(--muted);margin:24px 0 10px}
 }
 /* Desktop: the card picks its grid from what it holds. Never an empty picture column. */
 @media (min-width:900px){
+  article.card.open > .unsaved, article.card.open > .stubline.older{grid-column:1 / -1}
   .tools{flex-wrap:nowrap}
   .next{flex:0 1 auto;order:2;text-align:right}
   article.card.open{grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:36px;row-gap:28px;align-items:start;padding:32px}
@@ -403,7 +404,7 @@ var S = {meta:null, decisions:{}, responses:{}, loaded:false, readOnly:true, db:
   sendAnchor:null, sentNote:null, errors:{}, noteOpen:{}, evOpen:{}, whyOpen:{}, enter:null,
   /* failed: the answer the server refused (or never got), kept so it shows and can be sent again;
      inflight: answers the server has not confirmed yet. Only a confirmed answer says "Sent to Claude". */
-  failed:{}, inflight:{}, hold:false, renderWanted:false};
+  failed:{}, inflight:{}, putSeq:{}, hold:false, renderWanted:false};
 
 function h(tag, attrs){
   var el = document.createElement(tag);
@@ -481,28 +482,34 @@ function save(d, patch){
    since: the daemon saves and delivers it either way. A refusal is never silent: the answer stays on the card as
    "Not saved", with the reason and a Send again button, until a write of it (or a newer answer) goes through. */
 function put(id, doc){
+  /* A write number, not the object: the server's echo of this very write (SSE, or a host snapshot) replaces
+     S.responses[id] with an equal copy, and must not orphan the result of the write. */
+  var seq = S.putSeq[id] = (S.putSeq[id] || 0) + 1;
   S.responses[id] = doc;
   delete S.failed[id];
   S.inflight[id] = true;
   var prev = S.saving[id] || Promise.resolve();
   S.saving[id] = prev.then(function(){
     return S.db.doc("responses/" + id).set(doc).then(function(){
-      if (S.responses[id] === doc) delete S.inflight[id];
+      if (S.putSeq[id] === seq) delete S.inflight[id];
       delete S.errors[id];
       loadRoute();
       render();
+      return true;
     }, function(e){
-      if (S.responses[id] !== doc) return;  /* a newer answer replaced this one; its own write decides */
+      if (S.putSeq[id] !== seq) return false;  /* a newer answer replaced this one; its own write decides */
       delete S.inflight[id];
+      S.responses[id] = doc;
       var ro = e && e.code === "invalid_argument";
       S.failed[id] = {doc:doc, msg: ro ? "Saving is off for you here. Answer in chat." :
         "Not saved" + (e && e.message ? " (" + String(e.message).slice(0, 120) + ")" : "") + ". Your answer is kept here: send it again."};
       if (ro) S.readOnly = true;
       render();
+      return false;
     });
   });
   render();
-  return S.saving[id];
+  return S.saving[id];  /* resolves true once saved, false if not */
 }
 function resend(id){ var f = S.failed[id]; if (f && !S.readOnly && S.db) put(id, f.doc); }
 /* Shown on any card, in any state (open, rewriting, closed), while its answer is not saved. */
@@ -605,16 +612,21 @@ function onSend(){
   if (S.canSend !== "available" || !S.comments || !S.sendAnchor){
     S.sentNote = QUEUED_NOTE; render(); return;
   }
-  var p;
+  var p, sentDocs = ds.map(function(d){ return resp(d); });
   try { p = S.comments.sendToClaude({anchor:S.sendAnchor, text:sendText()}); } catch(e){ p = Promise.reject(e); }
   p.then(function(){
     var now = new Date().toISOString();
     S.sentNote = "Sent " + ltTime(now) + ". Claude is on it.";
-    var chain = Promise.resolve();
-    ds.forEach(function(d){
-      var r = Object.assign({}, resp(d), {sent_at:now});
-      S.responses[d.id] = r;
-      chain = chain.then(function(){ return S.db.doc("responses/" + d.id).set(r).catch(function(){}); });
+    /* Stamp sent_at on exactly the answers that went out, in each card's own write queue, and never over a newer
+       answer given meanwhile. A failed stamp loses nothing: the answer is saved, and the card shows it unsent again. */
+    sentDocs.forEach(function(r0, i){
+      var id = ds[i].id;
+      if (S.responses[id] !== r0) return;  /* answered again while sending: that newer answer is not sent yet */
+      var r = S.responses[id] = Object.assign({}, r0, {sent_at:now});
+      S.saving[id] = (S.saving[id] || Promise.resolve()).then(function(){
+        if (S.responses[id] !== r) return;
+        return S.db.doc("responses/" + id).set(r).catch(function(){ if (S.responses[id] === r){ S.responses[id] = r0; render(); } });
+      });
     });
     render();
   }, function(e){
@@ -1068,7 +1080,7 @@ function faceCard(d){
   if (S.changing !== d.id){
     var why = isStale(d) ? "This may be out of date. I'm checking it again." : d.face_errors ? "I'm rewriting this card. No answer needed yet." : null;
     if (why){ stub(el, why); el.appendChild(cardFoot(d)); return el; }
-    if (ans && hasAnswer(ans) && !S.noteOpen[d.id] && !S.failed[d.id]){
+    if (ans && hasAnswer(ans) && !S.noteOpen[d.id] && !S.failed[d.id] && !S.inflight[d.id]){
       el.classList.add("answered");
       el.appendChild(h("p", {"class":"stubline", text:"You answered on " + (ans.answered_at ? lt(ans.answered_at) : "this page") + ": " + answerWords(d, ans) + ". I'm acting on it."}));
       if (!ro) el.appendChild(h("button", {type:"button", "class":"changebtn", text:"Change my answer", on:{click:function(){ S.changing = d.id; render(); }}}));
@@ -1239,7 +1251,7 @@ function noteBox(d){
   /* the note saves when the box loses focus, never mid-sentence (each save reaches Claude) */
   ta.addEventListener("blur", function(){
     var cur = (resp(d) || {}).note || "", text = ta.value;
-    if (text !== cur){ save(d, {note:text, kind:(resp(d) || {}).kind || "change"}).then(function(){ if (ls(key) === text) ls(key, null); }); }
+    if (text !== cur){ save(d, {note:text, kind:(resp(d) || {}).kind || "change"}).then(function(ok){ if (ok && ls(key) === text) ls(key, null); }); }
   });
   ta.addEventListener("paste", function(e){
     var items = (e.clipboardData && e.clipboardData.items) || [];
@@ -1380,6 +1392,12 @@ function renderNow(){
     main.textContent = "";
     if (!open.length && S.loaded) main.appendChild(h("p", {"class":"muted", text:"Nothing waiting on you here."}));
     open.forEach(function(d){ main.appendChild(card(d)); });
+    /* an unsaved answer whose card left the pack: still said, never dropped */
+    Object.keys(S.failed).filter(function(id){ return !S.decisions[id]; }).forEach(function(id){
+      var r = S.failed[id].doc;
+      main.appendChild(h("div", {"class":"unsaved", role:"alert"}, h("p", null, h("b", {text:id + ": your answer " +
+        (r.choice_label || r.choice_key || (r.note || "").trim() || r.kind || "") + " was not saved, and this card is gone. "}), "Answer in chat.")));
+    });
   }
   var fyi = meta.fyi || [];
   var fs = document.getElementById("fyi"); fs.hidden = !fyi.length;
@@ -1465,7 +1483,7 @@ async function start(){
     maybe();
   }, function(){ failLoad(); });
   db.collection("responses").onSnapshot(function(q){
-    q.docs.forEach(function(x){ var cur = S.responses[x.id], nv = x.data(); if (!cur || !cur.answered_at || (nv.answered_at || "") >= cur.answered_at) S.responses[x.id] = nv; });
+    q.docs.forEach(function(x){ var cur = S.responses[x.id], nv = x.data(); if (S.inflight[x.id] || S.failed[x.id]) return; if (!cur || !cur.answered_at || (nv.answered_at || "") >= cur.answered_at) S.responses[x.id] = nv; });
     gotR = true; if (S.loaded) render();
   }, function(){});
   var user = await window.claude.use("user");
