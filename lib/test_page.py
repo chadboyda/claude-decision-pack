@@ -359,21 +359,48 @@ class TestPage(unittest.TestCase):
         finally:
             ctx.close()
 
-    def test_answer_says_saved_when_no_session_listens(self):
-        """No session listening: the answer is saved and queued, so the chip says "Saved", never "Sent to Claude"."""
+    def test_answer_shows_received_when_no_session_listens(self):
+        """L1880: the local server has the answer the moment it saves, so the card says "Sent to Claude" at once, with
+        no session listening and no Claude write. The send bar still says it waits for the session."""
         quiet = Path(self.tmp) / "quiet.html"
         html = self.live.read_text()
         self.assertIn("window.DP_LISTENING = true;", html)
         quiet.write_text(html.replace("window.DP_LISTENING = true;", "window.DP_LISTENING = false;", 1))
         ctx, pg = self.page(quiet, 1440)
         try:
+            chips = lambda did: pg.locator("#d-%s .cardtop .chip" % did).all_inner_texts()
+            # a note alone
             pg.locator("#d-Q-3 .notebtn").click()
             pg.locator("#note-Q-3").fill("Later is fine")
             pg.locator("#note-Q-3").blur()
             pg.wait_for_function("!document.querySelector('#d-Q-3 .chip.tap')", timeout=3000)
+            self.assertIn("Sent to Claude", chips("Q-3"))
+            # "Show me more first" alone
+            pg.locator("#d-Q-2 .alts.esc button", has_text="Show me more first").click()
+            pg.wait_for_function("!document.querySelector('#d-Q-2 .chip.tap')", timeout=3000)
+            self.assertIn("Sent to Claude", chips("Q-2"))
+            self.assertIn("waiting", pg.inner_text("#sendtext"))
+            self.assertEqual(pg._errors, [])
+        finally:
+            ctx.close()
+
+    def test_recorded_note_keeps_its_chip_while_the_card_is_open(self):
+        """After Claude records a note-only answer the card stays open; it must not fall back to "Needs your tap"."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.locator("#d-Q-3 .notebtn").click()
+            pg.locator("#note-Q-3").fill("Ask Seann first")
+            pg.locator("#note-Q-3").blur()
+            pg.wait_for_function("window.DP_WRITES.some(function(w){ return w[0] === 'responses/Q-3'; })", timeout=3000)
+            # Claude records it: the card gets synced_answer_at and stays open
+            pg.evaluate("""() => { const w = window.DP_WRITES.filter(x => x[0] === 'responses/Q-3').slice(-1)[0][1];
+              const d = Object.assign({}, window.DP_SEED.decisions.find(x => x.id === 'Q-3'), {synced_answer_at: w.answered_at});
+              const es = window.DP_ES[window.DP_ES.length - 1];
+              es.emit('decision', {id: 'Q-3', version: 2, data: d}, 999); }""")
+            pg.wait_for_timeout(300)
             texts = pg.locator("#d-Q-3 .cardtop .chip").all_inner_texts()
-            self.assertIn("Saved", texts)
-            self.assertNotIn("Sent to Claude", texts)
+            self.assertNotIn("Needs your tap", texts)
+            self.assertIn("Sent to Claude", texts)
         finally:
             ctx.close()
 
