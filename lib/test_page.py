@@ -633,7 +633,7 @@ class TestPage(unittest.TestCase):
                 self.assertLessEqual(pg.locator("#top").bounding_box()["height"], cap)
                 card = pg.locator("#d-Q-1").bounding_box()
                 opt = pg.locator("#d-Q-1 button.opt").first.bounding_box()
-                self.assertLessEqual(opt["y"] - card["y"], 844 if w == 390 else 700, f"options too far down at {w}")
+                self.assertLessEqual(opt["y"] - card["y"], 920 if w == 390 else 700, f"options too far down at {w}")
             finally:
                 ctx.close()
 
@@ -682,44 +682,22 @@ class TestPage(unittest.TestCase):
             why, pick, cmp = top("#d-Q-2 .ctx .why"), top("#d-Q-2 .pick"), top("#d-Q-2 .ctx .compare")
             self.assertLess(why, pick)
             self.assertLess(pick, cmp)
-            val = pg.locator("#d-Q-2 .ctx .why .val")
-            self.assertLessEqual(val.bounding_box()["height"], 2 * 1.5 * 16.4 + 2)
-            more = pg.locator("#d-Q-2 .why .more")
-            if more.is_visible():
-                more.click()
-                pg.wait_for_timeout(100)
-                self.assertEqual(pg.locator("#d-Q-2 .why .more").get_attribute("aria-expanded"), "true")
-                self.assertEqual(pg.evaluate("document.activeElement.id"), "more-Q-2-why")
+            self.assertEqual(pg.locator("#d-Q-2 .why .more").count(), 0, "why shows in full, no More")
         finally:
             ctx.close()
 
-    def test_desktop_why_and_risk_clamped_with_more(self):
-        """1440: why and risk are cut to two lines too, each with its own More (the word budget)."""
-        ctx, pg = self.page(self.live, 1440)
-        try:
-            for kind in ("why", "risk"):
-                row = pg.locator(f"#d-Q-1 .ctx .k-{kind}").first
-                self.assertEqual(row.locator(".val").evaluate("e => getComputedStyle(e).webkitLineClamp"), "2", kind)
-                self.assertEqual(row.locator(".more").count(), 1, kind)
-        finally:
-            ctx.close()
-        # a long why (set in the page) shows More after a resize; More opens to Less and back
-        ctx, pg = self.page(self.live, 1440)
-        try:
-            pg.evaluate("document.querySelector('#val-Q-1-why').textContent = 'word '.repeat(200)")
-            pg.set_viewport_size({"width": 1300, "height": 900})
-            more = pg.locator("#more-Q-1-why")
-            more.wait_for(state="visible", timeout=3000)
-            self.assertLessEqual(pg.locator("#val-Q-1-why").bounding_box()["height"], 2 * 1.6 * 16 + 4)
-            more.click()
-            more = pg.locator("#more-Q-1-why")
-            self.assertEqual(more.get_attribute("aria-expanded"), "true")
-            self.assertEqual(more.inner_text(), "Less")
-            self.assertTrue(more.is_visible())
-            more.click()
-            self.assertEqual(pg.locator("#more-Q-1-why").get_attribute("aria-expanded"), "false")
-        finally:
-            ctx.close()
+    def test_why_and_risk_never_cut(self):
+        """1440 and 390: why and risk always show in full, with no More button (Chad, Dec 8)."""
+        for w in (1440, 390):
+            ctx, pg = self.page(self.live, w)
+            try:
+                for kind in ("why", "risk"):
+                    row = pg.locator(f"#d-Q-1 .ctx .k-{kind}").first
+                    self.assertEqual(row.locator(".more").count(), 0, (w, kind))
+                    v = row.locator(".val")
+                    self.assertLessEqual(v.evaluate("e => e.scrollHeight - e.clientHeight"), 2, (w, kind))
+            finally:
+                ctx.close()
 
     def test_phone_cards_fit_seven_screens_and_pictures_cap(self):
         """390: every open card fits in seven screens; a tall picture is capped and opens with Full size."""
@@ -810,7 +788,7 @@ class TestWordBudget(unittest.TestCase):
                 rec = pg.locator("article.card.open").first.locator("button.opt.rec").bounding_box()
                 b.close()
             print("first-screen words at 1440:", got["first"], "total:", got["total"])
-            self.assertLess(got["first"], 150, got)
+            self.assertLess(got["first"], 170, got)  # why and risk show in full (Chad, Dec 8)
             self.assertLessEqual(got["total"], 1100, got)
             self.assertLess(rec["y"], 900)
         finally:

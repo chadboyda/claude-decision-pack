@@ -917,8 +917,8 @@ function ctxBlock(d){
         h("div", {"class":"after"}, h("span", {"class":"lab", text:after.label}), after.nodes)));
       return;
     }
-    /* why and risk are cut to two lines (risk to one on the phone), each with its own More */
-    var kind = ctxKind(x.key), cut = kind !== "other", k = d.id + "-" + kind, isOpenRow = cut && S.whyOpen[k];
+    /* every context row shows in full: lint already caps its length, and a cut "Why" hid the reason (Chad, Dec 8) */
+    var kind = ctxKind(x.key), cut = false, k = d.id + "-" + kind, isOpenRow = cut && S.whyOpen[k];
     box.appendChild(h("div", {"data-key":x.key, "class":"row k-" + kind + (x.label ? "" : " solo") + (kind === "why" ? " why" : "") + (cut ? " cut" : "") + (isOpenRow ? " open" : "")},
       x.label ? h("span", {"class":"lab", text:x.label}) : null,
       cut ? h("button", {type:"button", "class":"more", id:"more-" + k, "aria-controls":"val-" + k, "aria-expanded":String(!!isOpenRow),
