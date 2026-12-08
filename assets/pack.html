@@ -782,11 +782,13 @@ function deadlineChip(d){
     return h("span", {"class":"chip", text:"Goes with " + d.default_key + " " + shortDue(tl(d, "default_at"))});
   return h("span", {"class":"chip tap", text:"Needs your tap"});
 }
-/* An answer of any kind (a pick, a note alone, a point on the picture, "Show me more first") replaces "Needs your tap".
-   On the local server the daemon hands every saved answer to a listening session by itself, so it is already sent. */
-function answerChip(r){
+/* An answer of any kind (a pick, a note alone, a point on the picture, "Show me more first") replaces "Needs your tap",
+   and keeps replacing it after Claude records it while the card stays open (a note or "Show me more first" leaves it open).
+   On the local server the daemon has the answer the moment it is saved and queues it for the session, so it reads as sent;
+   the send bar still says when no session is listening yet. */
+function answerChip(d, r){
   if (!r || !hasAnswer(r)) return null;
-  var sent = r.sent_at || (window.DP_SERVER && S.canSend === "available");
+  var sent = r.sent_at || window.DP_SERVER || (d.synced_answer_at && r.answered_at <= d.synced_answer_at);
   return h("span", {"class":"chip saved", text: sent ? "Sent to Claude" : "Saved"});
 }
 /* ---------- context, facts, light markdown ----------
@@ -943,15 +945,15 @@ function noteIsOpen(d){
 }
 
 function card(d){
-  var r = unsynced(d), v = viewState(d), ro = S.readOnly;
+  var r = unsynced(d), ans = resp(d), v = viewState(d), ro = S.readOnly;
   var el = h("article", {"class":"card " + (isOpen(d) ? "open" : "closed"), id:"d-" + d.id, "data-comment-target":"", "aria-labelledby":"q-" + d.id});
   var recO = rec(d) || {};
   var head = h("div", {"class":"chead"}, h("div", {"class":"cardtop"},
     h("span", {"class":"chip id", text:d.id}),
     h("span", {"class":"chip " + ((recO.undo === "hard") ? "hard" : "easy"), text: recO.undo === "hard" ? "Hard to undo" : "Easy to undo"}),
-    isOpen(d) && !(r && hasAnswer(r)) ? deadlineChip(d) : null,
+    isOpen(d) && !(ans && hasAnswer(ans)) ? deadlineChip(d) : null,
     d.status === "needs_material" ? h("span", {"class":"chip", text:"Getting you more first"}) : null,
-    answerChip(r)),
+    answerChip(d, ans)),
     h("h2", {"class":"q", id:"q-" + d.id, text:d.title}));
   el.appendChild(head);
   if (!isOpen(d) && S.changing !== d.id) return decidedCard(d, el);
@@ -1044,9 +1046,10 @@ function noteBox(d){
   var ta = h("textarea", {id:"note-" + d.id, placeholder: r.kind === "disagree_go" ? "What worries you? I will still go with my pick." : "Change it, or tell me more. Dictation works here.", rows:"3"});
   ta.value = draft != null ? draft : (r.note || "");
   ta.addEventListener("input", function(){ ls(key, ta.value); });
+  /* the note saves when the box loses focus, never mid-sentence (each save reaches Claude) */
   ta.addEventListener("blur", function(){
-    var cur = (resp(d) || {}).note || "";
-    if (ta.value !== cur){ save(d, {note:ta.value, kind:(resp(d) || {}).kind || "change"}).then(function(){ ls(key, null); }); }
+    var cur = (resp(d) || {}).note || "", text = ta.value;
+    if (text !== cur){ save(d, {note:text, kind:(resp(d) || {}).kind || "change"}).then(function(){ if (ls(key) === text) ls(key, null); }); }
   });
   ta.addEventListener("paste", function(e){
     var items = (e.clipboardData && e.clipboardData.items) || [];
