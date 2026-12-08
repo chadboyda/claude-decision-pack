@@ -55,7 +55,7 @@ header.top{position:sticky;top:0;z-index:20;background:var(--bg);padding:14px 0;
 .strip,.cardtop,.ctrls,.opts,.alts,.regions,.uploads,.rowbtns,#loglist{border-radius:10px;box-shadow:inset 0 0 0 1px var(--line);overflow:hidden;background:var(--surface)}
 /* the groups clip their insides, so focus rings inside them are drawn inset */
 .strip :focus-visible,.ctrls :focus-visible,.opts :focus-visible,.alts :focus-visible,.regions :focus-visible,.uploads :focus-visible,.rowbtns :focus-visible,#loglist :focus-visible{outline-offset:-2px}
-.strip > * + *,.cardtop > * + *,.ctrls > * + *,.alts > * + *,.regions > * + *,.uploads > * + *,.rowbtns > * + *{border-left:1px solid var(--line)}
+:is(.strip,.cardtop,.ctrls,.alts,.regions,.uploads,.rowbtns) > :not(:first-child){border-left:1px solid var(--line)}
 .strip{flex:0 1 auto;display:flex;overflow-x:auto;scrollbar-width:thin;min-width:0;max-width:100%}
 .strip a{flex:none;display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 12px;background:transparent;color:var(--muted);text-decoration:none;font:500 .76rem var(--mono)}
 .strip a:hover{background:var(--raised);color:var(--fg)}
@@ -96,7 +96,7 @@ article.card.hl{outline:2px solid var(--focus);outline-offset:3px}
 .q{font-size:1.4rem;font-weight:600;line-height:1.25;letter-spacing:-.022em;text-wrap:balance}
 .pick{font-size:.98rem;font-weight:500;line-height:1.5;padding:12px 14px;border-radius:10px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--line)}
 .nvr{font-size:.84rem;color:var(--muted)}
-.maybe{padding:16px;background:var(--warn-soft);border-radius:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:.9rem}
+.maybe{padding:24px;background:var(--warn-soft);border-radius:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:.9rem}
 
 /* context and facts: label / value rows */
 .ctx{display:grid;gap:0;min-width:0}
@@ -146,7 +146,10 @@ article.card.hl{outline:2px solid var(--focus);outline-offset:3px}
 .ctrls{display:flex;flex-wrap:wrap;gap:4px;align-items:center;width:fit-content;max-width:100%;padding:3px;background:var(--raised)}
 .ctrls > * + *{padding-left:4px;border-radius:0}
 .ptbtn{min-height:40px;padding:0 12px;border:0;border-radius:7px;background:transparent;color:var(--muted);font-size:.82rem;font-weight:500}
-.ptbtn:hover{color:var(--fg)}
+/* Point at it is a mode, not a view: its own ink and a full-height rule set it apart from the 1440/390 segments */
+.ctrls > .ptbtn{position:relative;margin-left:6px;padding-left:12px;border-left:0;color:var(--fg);font-weight:600}
+.ctrls > .seg + .ptbtn::before{content:"";position:absolute;left:-7px;top:6px;bottom:6px;width:1px;background:var(--line2)}
+.ptbtn:hover{background:var(--surface)}
 .ptbtn[aria-pressed="true"]{background:var(--blue);color:var(--accent-fg)}
 .shot{display:grid;gap:6px;min-width:0}
 .cap{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px;font:500 .74rem var(--mono);color:var(--muted)}
@@ -308,7 +311,7 @@ h2.sect{font-size:.82rem;font-weight:600;color:var(--muted);margin:24px 0 10px}
 @media (max-width:520px){
   .alts.esc{grid-template-columns:1fr}
   .alts.esc button{text-align:left;padding:0 16px}
-  .alts.esc > * + *{border-left:0;border-top:1px solid var(--line)}
+  .alts.esc > :not(:first-child){border-left:0;border-top:1px solid var(--line)}
 }
 @media (max-width:420px){
   .evbtn .s{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
