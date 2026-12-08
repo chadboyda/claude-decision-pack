@@ -694,6 +694,18 @@ class TestPage(unittest.TestCase):
         finally:
             ctx.close()
 
+    def test_phone_cards_fit_seven_screens_and_pictures_cap(self):
+        """390: every open card fits in seven screens; a tall picture is capped and opens with Full size."""
+        ctx, pg = self.page(self.live, 390)
+        try:
+            for h in pg.evaluate("[...document.querySelectorAll('article.card.open')].map(c => c.getBoundingClientRect().height)"):
+                self.assertLessEqual(h, 7 * 844)
+            fr = pg.locator("#d-Q-1 .frame").first.bounding_box()
+            self.assertLessEqual(fr["height"], 0.36 * 844 + 2)
+            self.assertTrue(pg.locator("#d-Q-1 .cap button").first.is_visible())
+        finally:
+            ctx.close()
+
 
 class TestMissingContext(unittest.TestCase):
     def test_open_card_without_context_says_so(self):
