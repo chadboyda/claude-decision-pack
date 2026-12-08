@@ -621,7 +621,8 @@ function onSend(){
        answer given meanwhile. A failed stamp loses nothing: the answer is saved, and the card shows it unsent again. */
     sentDocs.forEach(function(r0, i){
       var id = ds[i].id;
-      if (S.responses[id] !== r0) return;  /* answered again while sending: that newer answer is not sent yet */
+      var cur = S.responses[id];  /* compare by answer, not object: a host may rebuild the doc on every snapshot */
+      if (!cur || cur.answered_at !== r0.answered_at || cur.decision_version !== r0.decision_version) return;  /* answered again while sending */
       var r = S.responses[id] = Object.assign({}, r0, {sent_at:now});
       S.saving[id] = (S.saving[id] || Promise.resolve()).then(function(){
         if (S.responses[id] !== r) return;
