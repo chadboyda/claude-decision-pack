@@ -254,6 +254,16 @@ class TestFlow(DaemonCase):
         self.assertLessEqual(p[0]["not_before"], time.time())
         self.assertEqual(self.req("POST", "/api/p/sample/send", {"text": "x" * 5000}, self.page_headers())[0], 413)
 
+    def test_heartbeat_records_cards_in_view(self):
+        st, _ = self.req("POST", "/api/p/sample/heartbeat", {"in_view": ["Q-1", "nope"], "drafts": ["Q-2"]},
+                         self.page_headers())
+        self.assertEqual(st, 200)
+        hb = store.read_json(dp.heartbeat_path("sample"))
+        self.assertEqual((hb["in_view"], hb["drafts"]), (["Q-1"], ["Q-2"]))  # only this pack's card ids
+        self.assertTrue(dp.being_read("sample", "Q-1", dp.parse_iso(hb["at"])))
+        self.assertFalse(dp.being_read("sample", "Q-3", dp.parse_iso(hb["at"])))
+        self.assertEqual(self.req("POST", "/api/p/sample/heartbeat", {"in_view": []})[0], 403)  # page token only
+
     def test_cli_record_pushes_decision_event(self):
         c, events = self.sse(f"/api/p/sample/events?t={self.app.token}")
         time.sleep(0.2)

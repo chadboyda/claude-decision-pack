@@ -586,7 +586,405 @@ def lint_brief(did, d):
     return errs
 
 
-def lint(pack):
+# ---------- the card face (card-rules.md sections 1-8) ----------
+# The face is what shows before "More detail": the question, who changes, the example, the answers, my pick and what
+# happens if he does nothing. Every face check runs on these fields only; context, impact, unknowns and details_md are
+# detail and are not scanned for jargon. On a new-face card (schema.is_face) a failed face check is an error that
+# --force never skips; on an older card it is a warning until the card is rewritten.
+
+FACE_FIELDS = ("title", "who", "example", "bluf", "if_nothing")
+JARGON_FILE = HERE / "jargon.json"
+SUFFIX = r"(?:s|es|ed|d|ing)?"
+NOUN_ONLY = {"main": r"\b(?:on|to|the)\s+main\b(?!\s+(?:page|menu|thing|reason|idea|road|street|part|point|goal|one|way)\b)",
+             "model": r"\b(?:on|to|the)\s+models?\b"}
+CODE_TOKEN = re.compile(
+    r"(`[^`]+`|\b[a-z][a-z0-9]*_[a-z0-9_]+\b|\b[a-z]+[A-Z][A-Za-z0-9]*\b|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b|https?://\S+|"
+    r"\bwww\.\S+|\b[\w-]+/[\w-]+/[\w./-]+|\b\w+\.(?:py|tsx?|jsx?|json|png|html|md|css|ya?ml|sql|sh)\b|#\d+|"
+    r"\b[A-Z]{2,}-\d+\b|\bv\d+(?:\.\d+)*\b|\b\d+\.\d+\.\d+\b|->|=>)")
+CARD_REF = re.compile(r"(\b[A-Z]{1,4}-\d+[a-z]?\b|\bcard \d+\b)")
+TITLE_LABEL = re.compile(r"^[^?]{1,40}:\s")
+RANK_RE = re.compile(r"(?i)\brank \d+")
+PROCESS_RE = re.compile(r"(?i)\b(lint|waive[sd]?|warnings?|review found|before you review|outside the agreed files|"
+                        r"files in scope|close it|it merged|already shipped|rank \d+|cut it\?|which order|rebase)\b")
+BAD_BUTTONS = {"as built", "as is", "go", "option a", "option b", "option c", "ok", "okay", "leave as is", "yes", "no"}
+OUTCOME_VERBS = re.compile(r"(?i)\b(see|sees|seen|get|gets|pay|pays|paid|wait|waits|show|shows|shown|stay|stays|keep|keeps|"
+                           r"lose|loses|can|cannot|can't|is charged|are charged|goes live|go live|turns? on|turns? off|"
+                           r"opens?|closes?|stops?|starts?|receives?|spend|spends|costs?|launch(?:es)?|pass(?:es)?|"
+                           r"learn|learns|review|reviews|buy|buys|sends?|sent|ends?|holds?|marked|counts?|refund(?:s|ed)?)\b")
+PROCESS_VERBS = re.compile(r"(?i)\b(merge|relabel|re-score|rescore|retune|rerun|re-run|waive|rebase|backfill)\b")
+PIPELINE_WORDS = re.compile(r"(?i)\b(build|builds|waits on|stays red|gate|ships|preview|nothing ships|card build|wire in)\b")
+SUBJECT_WORDS = re.compile(r"(?i)(\$\d|\b(buyers?|shoppers?|partners?|staff|approvers?|listings?|deals?|you|emails?|"
+                           r"checkout|cart|price|customers?|people|users?|team)\b)")
+I_RECOMMEND = re.compile(r"(?i)^\s*i recommend\s+[ABC]\b")
+MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+PAST_DATE = re.compile(r"(?i)\b(after|by|before|until|on|from)\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)\w*,?\s+)?"
+                       r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.?\s+(\d{1,2})\b")
+DAY_WORDS = re.compile(r"(?i)\b(today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:'s)?\b")
+STALE_HOURS, NOTE_HOURS = 72, 24
+TITLE_WORDS, WHO_WORDS, EXAMPLE_WORDS, BLUF_WORDS, IF_NOTHING_WORDS = 12, 25, 30, 25, 25
+SENTENCE_WORDS, AVG_WORDS, MAX_GRADE = 20, 14, 8
+PACK_WARN, PACK_MAX = 7, 10
+
+
+def jargon_terms(pack=None):
+    """{term: plain-word suggestion}: lib/jargon.json, the pack's glossary_banned and ~/.config/decision-pack/jargon.txt
+    (one term per line, optional ' = suggestion')."""
+    terms = dict(read_json(JARGON_FILE, {}) or {})
+    extra = (pack or {}).get("glossary_banned") or []
+    if isinstance(extra, dict):
+        terms.update({str(k).lower(): str(v) for k, v in extra.items()})
+    else:
+        terms.update({str(k).lower(): "a plain word" for k in extra})
+    p = config_path().parent / "jargon.txt"
+    try:
+        for line in p.read_text().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                k, _, v = line.partition("=")
+                terms[k.strip().lower()] = v.strip() or "a plain word"
+    except OSError:
+        pass
+    return terms
+
+
+def jargon_hits(text, terms):
+    out = []
+    for term, tip in terms.items():
+        if term in NOUN_ONLY:
+            rx = NOUN_ONLY[term]
+        else:
+            body = r"\s+".join(re.escape(w) for w in term.split())
+            rx = r"(?<![\w-])" + body + (SUFFIX if " " not in term else "") + r"(?![\w-])"
+        m = re.search(rx, text or "", re.I)
+        if m:
+            out.append((m.group(0), tip))
+    return out
+
+
+def face_texts(d):
+    """[(field name, text)] for every face field of a card."""
+    out = [(k, d.get(k) or "") for k in FACE_FIELDS]
+    for o in d.get("options") or []:
+        out.append((f"answer {o.get('key')} button", o.get("button") or ""))
+        out.append((f"answer {o.get('key')} result", o.get("result") or ""))
+    return [(k, v) for k, v in out if v]
+
+
+def sentences(text):
+    return [s for s in re.split(r"(?<=[.!?])\s+", (text or "").strip()) if words(s)]
+
+
+def syllables(word):
+    w = re.sub(r"[^a-z]", "", word.lower())
+    if not w:
+        return 0
+    n = len(re.findall(r"[aeiouy]+", w))
+    if w.endswith("e") and not w.endswith(("le", "ee")) and n > 1:
+        n -= 1
+    return max(1, n)
+
+
+def fk_grade(text):
+    ss = sentences(text)
+    ws = [t for t in re.findall(r"[A-Za-z']+", text or "")]
+    if not ss or not ws:
+        return 0.0
+    return 0.39 * len(ws) / len(ss) + 11.8 * sum(syllables(w) for w in ws) / len(ws) - 15.59
+
+
+def word_set(text):
+    return {w for w in re.findall(r"[a-z0-9$']+", (text or "").lower()) if w not in STOP}
+
+
+def checked_local_day(d):
+    ca = parse_iso(d.get("checked_at")) if d.get("checked_at") else None
+    return _local(ca).date() if ca else None
+
+
+def past_dates(text, now):
+    """Month-day dates after 'after', 'by', 'before', 'until', 'on' or 'from' that are already past."""
+    today = _local(now).date()
+    out = []
+    for m in PAST_DATE.finditer(text or ""):
+        mon, day = MONTHS.index(m.group(2).lower()[:3]) + 1, int(m.group(3))
+        try:
+            when = dt.date(today.year, mon, day)
+        except ValueError:
+            continue
+        if (when - today).days > 180:
+            when = when.replace(year=today.year - 1)
+        if when < today:
+            out.append(m.group(0))
+    return out
+
+
+def lint_face(d, pack=None, now=None):
+    """Face errors for one card (card-rules.md). Each names the field and what to write instead."""
+    now = now or now_utc()
+    did, errs = d.get("id", "?"), []
+    terms = jargon_terms(pack)
+    face = face_texts(d)
+    title = (d.get("title") or "").strip()
+    # REQUIRED_FACE
+    need = ["who", "example", "why_you", "checked_at"] + ([] if d.get("default_key") else ["if_nothing"])
+    for k in need:
+        if not (d.get(k) or "").strip():
+            errs.append(f"{did}: add {k} (card-rules.md section 3); the page shows no answers without it")
+    # JARGON, CODE_TOKEN, CARD_REF
+    for field, text in face:
+        for hit, tip in jargon_hits(text, terms):
+            errs.append(f"{did}: {field} uses {hit!r} (write {tip})")
+        m = CODE_TOKEN.search(text)
+        if m:
+            errs.append(f"{did}: {field} holds code or an ID ({m.group(0)!r}); move it to details_md")
+        for m in CARD_REF.finditer(text):
+            if m.group(0) != did or field != "title":
+                errs.append(f"{did}: {field} names another card ({m.group(0)!r}); a card must stand alone")
+                break
+    # TITLE_SHAPE
+    if title:
+        if title.count("?") != 1 or not title.endswith("?"):
+            errs.append(f"{did}: the question needs exactly one '?', at the end")
+        if (n := words(title)) > TITLE_WORDS:
+            errs.append(f"{did}: the question is {n} words (max {TITLE_WORDS})")
+        if TITLE_LABEL.match(title):
+            errs.append(f"{did}: the question starts with a label ({title.split(':')[0]!r}:); start with the subject")
+        if RANK_RE.search(title):
+            errs.append(f"{did}: the question holds a rank ({RANK_RE.search(title).group(0)!r}); ranking is mine to decide")
+        if TWO_ASKS.search(title):
+            errs.append(f"{did}: the question bundles two asks ({TWO_ASKS.search(title).group(0)!r}); split it or decide one")
+    # EXAMPLE_CONCRETE
+    ex = (d.get("example") or "").strip()
+    if ex:
+        caps = [w for w in re.findall(r"\b[A-Z][a-zA-Z]+\b", ex)[1:] if w not in ("I", "With", "Today", "After", "The")]
+        if not (re.search(r"\d", ex) or "$" in ex or caps):
+            errs.append(f"{did}: example needs a real case: a number, a $ amount or a name")
+        if (n := words(ex)) > EXAMPLE_WORDS:
+            errs.append(f"{did}: example is {n} words (max {EXAMPLE_WORDS})")
+    if (n := words(d.get("who"))) > WHO_WORDS:
+        errs.append(f"{did}: who is {n} words (max {WHO_WORDS})")
+    # WHY_YOU
+    wy = d.get("why_you")
+    if wy and wy not in schema.WHY_YOU:
+        errs.append(f"{did}: why_you must be one of {', '.join(schema.WHY_YOU)}")
+    if d.get("gate") == "checkout" and wy and wy != "checkout":
+        errs.append(f"{did}: a checkout card needs why_you: checkout")
+    if d.get("gate") == "pricing" and wy and wy != "price":
+        errs.append(f"{did}: a pricing card needs why_you: price")
+    # PROCESS_CARD
+    for k in ("title", "who", "bluf"):
+        m = PROCESS_RE.search(d.get(k) or "")
+        if m:
+            errs.append(f"{did}: looks like our own process ({m.group(0)!r}), not your call. Decide it and add it to "
+                        "done_without_asking")
+            break
+    # OPTION_BUTTON, OPTION_RESULT_*, OPTIONS_DIFFER
+    opts = d.get("options") or []
+    for o in opts:
+        k, b, r = o.get("key"), (o.get("button") or "").strip(), (o.get("result") or "").strip()
+        nb = words(b)
+        if not 2 <= nb <= 4 or len(b) > schema.BUTTON_MAX:
+            errs.append(f"{did}: answer {k} button {b!r} must be 2 to 4 words, {schema.BUTTON_MAX} characters max")
+        if b.lower().rstrip(".!") in BAD_BUTTONS:
+            errs.append(f"{did}: answer {k} button {b!r} says nothing; name the action ('Show the number', 'Spend $310')")
+        nr = words(r)
+        if not 8 <= nr <= 20 or len(r) > schema.RESULT_MAX:
+            errs.append(f"{did}: answer {k} result is {nr} words; write 8 to 20 words, {schema.RESULT_MAX} characters max")
+        if r and not OUTCOME_VERBS.search(r):
+            pv = PROCESS_VERBS.search(r)
+            errs.append(f"{did}: answer {k} result says {'an engineering step (' + repr(pv.group(0)) + ')' if pv else 'no outcome'}"
+                        "; say who sees, gets, pays or waits for what")
+        if re.fullmatch(r"(?i)(as today|same as [abc]|nothing changes)\.?", r):
+            errs.append(f"{did}: answer {k} result must say its own outcome, not {r!r}")
+    for i, a in enumerate(opts):
+        for b in opts[i + 1:]:
+            wa, wb = word_set(a.get("result")), word_set(b.get("result"))
+            if wa and wb and len(wa & wb) / min(len(wa), len(wb)) > .7:
+                errs.append(f"{did}: answers {a.get('key')} and {b.get('key')} say almost the same thing; make each "
+                            "outcome plain and different")
+    # BLUF_NAMES_PICK
+    bluf = (d.get("bluf") or "").strip()
+    rec_o = recommended(d) if opts else None
+    if bluf:
+        if I_RECOMMEND.match(bluf):
+            errs.append(f"{did}: my pick starts with 'I recommend {bluf.split()[2][:1]}'; start with the button words")
+        if rec_o and (rec_o.get("button") or "").lower() not in bluf.lower():
+            errs.append(f"{did}: my pick must name the button words {rec_o.get('button')!r}")
+        if len(sentences(bluf)) > 1 or words(bluf) > BLUF_WORDS:
+            errs.append(f"{did}: my pick must be one sentence of {BLUF_WORDS} words or fewer")
+        if not re.search(r"(?i)\b(because|so)\b", bluf):
+            errs.append(f"{did}: my pick needs its reason: '<button words>, because <reason>'")
+    # IF_NOTHING_OUTCOME
+    inn = (d.get("if_nothing") or "").strip()
+    if inn:
+        if words(inn) > IF_NOTHING_WORDS:
+            errs.append(f"{did}: if_nothing is {words(inn)} words (max {IF_NOTHING_WORDS})")
+        pw = PIPELINE_WORDS.search(inn)
+        if pw:
+            errs.append(f"{did}: if_nothing describes our own work ({pw.group(0)!r}); say what happens to people or money")
+        if not (OUTCOME_VERBS.search(inn) or re.search(r"(?i)nothing changes for", inn)):
+            errs.append(f"{did}: if_nothing must say what people see, get, pay or wait for")
+    # SENTENCE_LENGTH
+    for field, text in face:
+        for s in sentences(text):
+            if words(s) > SENTENCE_WORDS:
+                errs.append(f"{did}: {field} has a sentence of {words(s)} words (max {SENTENCE_WORDS}): {s[:60]!r}")
+    # DOUBTFUL_SAME_PICK, DOUBTFUL_NEW_FACT
+    hc = d.get("history_check") or {}
+    if hc.get("result") == "doubtful" and hc.get("quote_choice_key") and rec_o:
+        if hc["quote_choice_key"] == rec_o.get("key"):
+            errs.append(f"{did}: your earlier words already chose my pick ({rec_o.get('button')!r}); act on them, "
+                        "do not ask")
+        else:
+            nf = (hc.get("new_fact") or "").strip()
+            if words(nf) < 8 or not re.search(r"\d", nf):
+                errs.append(f"{did}: new_fact must be a full sentence of 8 words or more with a number or a date")
+    # STALE_CHECK (dates on the face)
+    ca = parse_iso(d.get("checked_at")) if d.get("checked_at") else None
+    if ca and now - ca > dt.timedelta(hours=STALE_HOURS):
+        errs.append(f"{did}: checked_at is {int((now - ca).total_seconds() // 3600)} h old (max {STALE_HOURS}); "
+                    "check the facts again and set checked_at")
+    for field, text in face:
+        for hit in past_dates(text, now):
+            errs.append(f"{did}: {field} names a past date ({hit!r}); fix it or close the card")
+        m = DAY_WORDS.search(text)
+        if m and checked_local_day(d) != _local(now).date():
+            errs.append(f"{did}: {field} says {m.group(0)!r} but the card was not checked today")
+    # FREEZE_END
+    if d.get("gate") == "freeze":
+        gu = parse_iso(d.get("gate_until")) if d.get("gate_until") else None
+        if not gu:
+            errs.append(f"{did}: gate freeze needs gate_until (UTC)")
+        elif gu <= now:
+            errs.append(f"{did}: the freeze ended {fmt_local(gu)}; clear the gate")
+    # DEFAULT_SAFETY
+    if d.get("default_key") and d.get("default_at"):
+        da = parse_iso(d["default_at"])
+        shown = parse_iso(d["first_shown_at"]) if d.get("first_shown_at") else now
+        if da < shown + dt.timedelta(hours=4):
+            errs.append(f"{did}: default_at must be 4 hours or more after the card first shows ({fmt_local(shown)})")
+        if d.get("version_at") and da < parse_iso(d["version_at"]) + dt.timedelta(hours=2):
+            errs.append(f"{did}: default_at must be 2 hours or more after the card's last change")
+    # DETAILS_SUMMARY
+    if (d.get("details_md") or "").strip():
+        sm = (d.get("details_summary") or "").strip()
+        if not sm:
+            errs.append(f"{did}: add details_summary (90 characters, plain words) for the Evidence line")
+        elif CODE_TOKEN.search(sm):
+            errs.append(f"{did}: details_summary holds code or a link ({CODE_TOKEN.search(sm).group(0)!r})")
+    return errs
+
+
+def face_warns(d, pack=None):
+    """Soft face checks: a result that names nobody, a long or hard face."""
+    did, out = d.get("id", "?"), []
+    who = word_set(d.get("who"))
+    for o in d.get("options") or []:
+        r = o.get("result") or ""
+        if r and not (SUBJECT_WORDS.search(r) or word_set(r) & who):
+            out.append(f"{did}: answer {o.get('key')} result names nobody; say who it affects")
+    text = " ".join(v for _, v in face_texts(d))
+    ss = sentences(text)
+    if ss and sum(words(s) for s in ss) / len(ss) > AVG_WORDS:
+        out.append(f"{did}: face sentences average {sum(words(s) for s in ss) / len(ss):.0f} words (aim for {AVG_WORDS})")
+    if fk_grade(text) > MAX_GRADE:
+        out.append(f"{did}: face reads at grade {fk_grade(text):.0f} (aim for {MAX_GRADE} or lower)")
+    return out
+
+
+def answered_rows(project, d):
+    """Answers to this version of the card (or a newer one): log rows and saved page responses, of any kind."""
+    v = d.get("version", 1)
+    rows = [r for r in read_log() if r.get("project") == project and r.get("id") == d.get("id")
+            and r.get("source") != "default" and (r.get("decision_version") or 1) >= v]
+    try:
+        resp = [r for r in store_responses(project) if r.get("decision_id") == d.get("id")
+                and (r.get("decision_version") or 1) >= v and (r.get("choice_key") or (r.get("note") or "").strip()
+                                                               or r.get("kind") in ("material", "yes_that_stands"))]
+    except (OSError, SystemExit):
+        resp = []
+    return rows, resp
+
+
+def lint_pack_face(pack, now=None):
+    """Pack checks: answered cards still open, notes never acted on, duplicate cards, size, unvetted agent cards."""
+    now = now or now_utc()
+    project, errs, warns = pack.get("project", ""), [], []
+    open_ds = [d for d in pack.get("decisions") or [] if isinstance(d, dict) and d.get("status") in ("open", "needs_material")]
+    for d in open_ds:
+        did = d.get("id", "?")
+        rows, resp = answered_rows(project, d)
+        if d.get("status") == "open" and (rows or [r for r in resp if r.get("kind") != "material"]):
+            r = (rows or resp)[-1]
+            what = r.get("choice_label") or r.get("words") or r.get("note") or r.get("kind")
+            when = r.get("answered_at_local") or (fmt_local(r["answered_at"]) if r.get("answered_at") else "earlier")
+            errs.append(f"{did}: you answered on {when} ({r.get('kind') or 'pick'}: {str(what)[:60]!r}). Act on it and "
+                        "resolve, or write a new card with a new id")
+        for r in resp:
+            if r.get("kind") in ("something_else", "change", "material") and r.get("answered_at") and \
+                    now - parse_iso(r["answered_at"]) > dt.timedelta(hours=NOTE_HOURS):
+                errs.append(f"{did}: a note from {fmt_local(r['answered_at'])} was never acted on; do it, then resolve")
+                break
+        wb = d.get("written_by")
+        if wb and wb != "main":
+            va, ed = d.get("vetted_at"), d.get("version_at")
+            if not va or (ed and parse_iso(va) < parse_iso(ed)):
+                errs.append(f"{did}: written by {wb} and not vetted since its last change; the main session reads it "
+                            "cold, then sets vetted_at")
+    seen = {}
+    for d in open_ds:
+        for k in ("bluf", "who"):
+            key = re.sub(r"[\d\W]+", " ", (d.get(k) or "").lower()).strip()
+            if key:
+                if (k, key) in seen:
+                    errs.append(f"{d.get('id')}: same {k} as {seen[(k, key)]}; two cards that say the same thing are "
+                                "one card or none")
+                else:
+                    seen[(k, key)] = d.get("id")
+        why = re.sub(r"[\d\W]+", " ", ((d.get("context") or {}).get("why_here") or "").lower()).strip() \
+            if isinstance(d.get("context"), dict) else ""
+        if why:
+            if ("why", why) in seen:
+                errs.append(f"{d.get('id')}: same why_here as {seen[('why', why)]}; merge or cut")
+            else:
+                seen[("why", why)] = d.get("id")
+    n = len(open_ds)
+    if n > PACK_MAX:
+        errs.append(f"pack has {n} open cards (max {PACK_MAX}); decide the rest yourself and list them in "
+                    "done_without_asking")
+    elif n > PACK_WARN:
+        warns.append(f"pack has {n} open cards; aim for 5 or fewer")
+    return errs, warns
+
+
+def lint(pack, now=None):
+    """(errors, warnings). Face errors (lint_split) come first; publish --force never skips them."""
+    face, other, warns = lint_split(pack, now)
+    return face + other, warns
+
+
+def lint_split(pack, now=None):
+    """(face errors, other errors, warnings). Face errors are the card-rules checks a person reads: they block
+    publish even with --force. Other errors (pictures, files, schema) can be forced past."""
+    face, fwarns = [], []
+    now = now or now_utc()
+    for d in pack.get("decisions") or []:
+        if not isinstance(d, dict) or d.get("status") not in ("open", "needs_material"):
+            continue
+        fe = lint_face(d, pack, now)
+        if schema.is_face(d):
+            face.extend(fe)
+            fwarns.extend(face_warns(d, pack))
+        elif fe:
+            fwarns.append(f"{d.get('id', '?')}: old card, not yet on the new face ({len(fe)} problems, first: "
+                          f"{fe[0].split(': ', 1)[-1]}); rewrite it to card-rules.md and bump version")
+    pe, pw = lint_pack_face(pack, now)
+    face.extend(pe)
+    errors, warns = _lint_rest(pack)
+    return face, errors, fwarns + pw + warns
+
+
+def _lint_rest(pack):
     errors, warns = list(schema.validate(pack)), []
     project = pack.get("project", "")
     # The local server's own URL lives in local.url (and an old share in legacy_artifact_url). Anywhere else, a
@@ -664,7 +1062,7 @@ def lint(pack):
             if UPDATE_TEXT.search(tx):
                 errors.append(f"{did}: holds update/was-now text ({UPDATE_TEXT.search(tx).group(0)!r}); write one final answer")
                 break
-        if d.get("status") in ("open", "needs_material"):
+        if d.get("status") in ("open", "needs_material") and not schema.is_face(d):
             if not d.get("context") and not d.get("context_md") and not legacy_context(d):
                 errors.append(f"{did}: no context (why it's here, today, after, risk); add context.why_here, "
                               "today, after and risk, or context_md. He cannot decide a card without it")
@@ -985,7 +1383,7 @@ def due(pack, now=None, use_tw=True, responses=None, apply=True):
     default, so an answer they gave before the deadline always wins. responses=None means the page was
     not read: nothing is applied (apply is forced off) and the lines say to run sync first."""
     now = now or now_utc()
-    applied, stuck, synced = [], [], []
+    applied, stuck, synced, held = [], [], [], []
     if responses is None:
         apply = False
     else:
@@ -997,6 +1395,9 @@ def due(pack, now=None, use_tw=True, responses=None, apply=True):
         if d.get("status") != "open" or d.get("awaiting_session"):
             continue
         if d.get("default_key") and defaultable(d) and d.get("default_at") and parse_iso(d["default_at"]) <= now:
+            if apply and being_read(pack["project"], d["id"], now):
+                held.append(d["id"])  # he is reading it or has a note drafted: push the default 2 hours
+                continue
             applied.append(d["id"])
         elif d.get("door") == "one_way" and d.get("sent_at") and now - parse_iso(d["sent_at"]) > dt.timedelta(hours=24):
             stuck.append(d["id"])
@@ -1009,6 +1410,15 @@ def due(pack, now=None, use_tw=True, responses=None, apply=True):
         for did in stuck:
             lines.append(f"{did} is a one-way door, open over 24 h. It still needs your tap.")
         return {"applied": [], "past_due": applied, "stuck": stuck, "synced": synced, "lines": lines}
+    if held:
+        pk = load_pack(pack["project"])
+        for did in held:
+            d = find(pk, did)
+            d["default_at"] = iso(now + dt.timedelta(hours=2))
+            d["default_at_local"] = fmt_local(d["default_at"])
+            lines.append(f"{did}: default held 2 hours (the card is open on the page or has a note drafted); "
+                         f"now {d['default_at_local']}")
+        save_pack(pk)
     for did in applied:
         d = find(load_pack(pack["project"]), did)
         k = d["default_key"]
@@ -1017,7 +1427,24 @@ def due(pack, now=None, use_tw=True, responses=None, apply=True):
         lines.append(f"{did} went with {k} by default (no answer by {d.get('default_at_local')}). One tap changes it.")
     for did in stuck:
         lines.append(f"{did} is a one-way door, open over 24 h. It still needs your tap.")
-    return {"applied": applied, "past_due": applied, "stuck": stuck, "synced": synced, "lines": lines}
+    return {"applied": applied, "past_due": applied, "stuck": stuck, "synced": synced, "held": held, "lines": lines}
+
+
+HEARTBEAT_FRESH = dt.timedelta(minutes=10)
+
+
+def heartbeat_path(project):
+    return store.store_dir(pack_dir(project)) / "heartbeat.json"
+
+
+def being_read(project, did, now=None):
+    """True when the page reported this card in view, or a note drafted on it, in the last 10 minutes."""
+    now = now or now_utc()
+    hb = read_json(heartbeat_path(project), {}) or {}
+    at = hb.get("at")
+    if not at or now - parse_iso(at) > HEARTBEAT_FRESH:
+        return False
+    return did in (hb.get("in_view") or []) or did in (hb.get("drafts") or [])
 
 
 # ---------- seed ----------
@@ -1048,11 +1475,20 @@ def legacy_context(d):
             and not d.get("context") and not d.get("context_md"))
 
 
-def public_decision(d, served=False):
+def public_decision(d, served=False, pack=None):
     keep = ("id", "order", "version", "title", "bluf", "door", "gate", "default_key", "default_at", "default_at_local",
             "cost_of_wait", "impact", "unknowns", "details_md", "details_summary", "no_visual_reason", "context",
-            "context_md", "status", "outcome", "synced_answer_at")
+            "context_md", "status", "outcome", "synced_answer_at", "who", "example", "if_nothing", "why_you",
+            "checked_at")
     out = {k: d.get(k) for k in keep if k in d}
+    if schema.is_face(d):
+        # The page renders the new face, or a stub when the face breaks the card rules: he never answers a broken
+        # card. Run on every pack.json load, so a rule added later reaches cards that are already open. Staleness is
+        # left to the page (it reads checked_at against its own clock).
+        out["face"] = True
+        if d.get("status") in ("open", "needs_material"):
+            errs = [e for e in lint_face(d, pack) if ": checked_at is " not in e]
+            out["face_errors"] = len(errs)
     if legacy_context(d):
         # Older packs wrote the whole brief into no_visual_reason; show it as the card's context instead.
         out["context_md"] = d["no_visual_reason"]
@@ -1115,7 +1551,7 @@ def seed(pack, versions=None, only=None, no_meta=False):
     for d in decisions(pack):
         if only and d["id"] not in only:
             continue
-        docs.append(("decisions", d["id"], public_decision(d)))
+        docs.append(("decisions", d["id"], public_decision(d, pack=pack)))
     writes, sizes = [], []
     for coll, did, data in docs:
         f = sd / "docs" / f"{coll}__{did}.json"
@@ -1155,7 +1591,7 @@ def render(pack):
 
 
 def local_html(pack):
-    data = {"meta": public_meta(pack), "decisions": [public_decision(d) for d in decisions(pack)], "responses": []}
+    data = {"meta": public_meta(pack), "decisions": [public_decision(d, pack=pack) for d in decisions(pack)], "responses": []}
     for d, src in zip(data["decisions"], decisions(pack)):
         pairs = list(zip(d["shots"], src.get("shots") or []))
         for o, so in zip(d["options"], src.get("options") or []):
@@ -1286,6 +1722,10 @@ def publish_local(pack, session=None, cwd=None, ensure=True):
     loc.setdefault("owner_session", None)
     loc.setdefault("served_since", iso(now_utc()))
     pack["local"] = loc
+    stamp = iso(now_utc())
+    for d in decisions(pack):
+        if d.get("status") in ("open", "needs_material"):
+            d.setdefault("first_shown_at", stamp)  # DEFAULT_SAFETY: a default waits 4 h after a card first shows
     if pack.get("artifact_url") and not pack.get("legacy_artifact_url"):
         pack["legacy_artifact_url"] = pack.pop("artifact_url")
     save_pack(pack)
@@ -1672,11 +2112,71 @@ def cmd_check(a):
 def cmd_add(a):
     pack = load_pack(a.project)
     d = read_json(a.file)
+    prev = next((x for x in pack["decisions"] if x.get("id") == d.get("id")), None)
+    if isinstance(d, dict):
+        # Every card added from now on is held to the new face; older cards already in a pack keep loading.
+        d.setdefault("card_format", schema.FACE_FORMAT)
+        if not prev or prev.get("version") != d.get("version") or not prev.get("version_at"):
+            d["version_at"] = iso(now_utc())
+        else:
+            d.setdefault("version_at", prev.get("version_at"))
+        if prev and prev.get("first_shown_at"):
+            d.setdefault("first_shown_at", prev["first_shown_at"])
+        if getattr(a, "written_by", None):
+            d["written_by"] = a.written_by
     ds = [x for x in pack["decisions"] if x.get("id") != d.get("id")]
     pack["decisions"] = ds + [d]
     save_pack(pack)
     errs = schema.validate_decision(d, d.get("id", "decision"))
+    if isinstance(d, dict) and d.get("status") in ("open", "needs_material"):
+        errs += lint_face(d, pack)
     print("\n".join(errs) or f"added {d.get('id')}")
+
+
+def cmd_vet(a):
+    """The main session read each card cold, from the face only, and it passed: set vetted_at."""
+    if os.environ.get("CLAUDE_AGENT_NAME") or os.environ.get("DP_SUBAGENT"):
+        die("vet is for the main session only: subagents draft cards, the main session vets and publishes them", 2)
+    pack = load_pack(a.project)
+    stamp = iso(now_utc())
+    for did in a.ids:
+        d = find(pack, did)
+        errs = lint_face(d, pack)
+        if errs:
+            die(f"{did} fails the card face, rewrite it first:\n" + "\n".join(errs))
+        d["vetted_at"] = stamp
+    save_pack(pack)
+    print("vetted: " + ", ".join(a.ids))
+
+
+def sweep(bad=None):
+    """[(project, url, [errors], [warnings])] for every pack with open cards. A new rule reaches cards already open."""
+    out = []
+    for r in local_rows(bad):
+        if not r["open"]:
+            continue
+        try:
+            pk = load_pack(r["project"])
+        except SystemExit:
+            continue
+        face, _, warns = lint_split(pk)
+        old = [w for w in warns if "old card, not yet on the new face" in w]
+        if face or old:
+            out.append((r["project"], r.get("url"), face, old))
+    return out
+
+
+def cmd_sweep(a):
+    rows = sweep()
+    if not rows:
+        if not a.quiet:
+            print("sweep clean: every open card meets the card rules")
+        return
+    for project, url, face, old in rows:
+        print(f"{project}: {len(face)} card-rule error(s), {len(old)} old card(s) to rewrite" + (f" ({url})" if url else ""))
+        for e in face + old:
+            print("  - " + e)
+    sys.exit(1)
 
 
 def cmd_shoot(a):
@@ -1844,8 +2344,9 @@ CAPABILITIES = {"db": {"rules": [{"path": "meta", "read": "view", "write": "admi
 def cmd_seed(a):
     print("decision-pack: seed is only for an artifact export (decision-pack export-artifact)", file=sys.stderr)
     pack = load_pack(a.project)
-    errs, _ = lint(pack)
-    if errs and not a.force:
+    face, errs, _ = lint_split(pack)
+    if face or (errs and not a.force):
+        errs = face + errs
         for e in errs:
             print("error: " + e)
         die("seed blocked by lint")
@@ -2053,7 +2554,7 @@ def cmd_tw_link(a):
         print(f"\n## {d['id']}\nTaskCreate subject='{d['id']}: {d['title']}' description:\n{tw_description(pack, d)}")
         print(f"tw task when '#<N>' --waiting-on-you --under '#<parent>'")
         att = " ".join(f"'{s['path']}'" for s in shots[:2])
-        print(f"tw task attach '#<N>' {att} '{url}#d-{d['id']}' --caption \"I recommend {rec.get('key', '')}: {rec.get('button', '')}\"")
+        print(f"tw task attach '#<N>' {att} '{url}#d-{d['id']}' --caption \"My pick: {rec.get('button', '')}\"")
         print(f"decision-pack tw-link {a.project} --set {d['id']} --task '#<N>' --ledger L<n>")
 
 
@@ -2256,6 +2757,15 @@ def hook_session_start(hook_input=None):
     if lines and sid and cron_note_once(sid):
         out.append("decision-pack: an old decision-pack poll cron may exist in this session from before the local "
                    "server; CronDelete it (the monitor delivers answers now).")
+    try:
+        swept = sweep()
+    except Exception:  # a broken pack never stops the session from starting
+        swept = []
+    if swept:
+        out.append("decision-pack: open cards that break the card rules (card-rules.md). Rewrite or close them before "
+                   "he reads them; the page shows them as 'I'm rewriting this card':\n" +
+                   "\n".join(f"- {pj}: {len(f)} error(s), {len(o)} old card(s); run `decision-pack lint {pj}`"
+                             for pj, _, f, o in swept))
     if bad:
         out.append("decision-pack: skipped files that are not readable packs:\n" + "\n".join(f"- {b}" for b in bad))
     return "\n".join(out)
@@ -2284,13 +2794,17 @@ def cmd_hook(a):
 
 def cmd_publish(a):
     pack = load_pack(a.project)
-    errs, warns = lint(pack)
+    face, errs, warns = lint_split(pack)
     for w in warns:  # stderr: stdout is just the URL, for scripts
         print("warning: " + w, file=sys.stderr)
+    if face:
+        for e in face:
+            print("error: " + e, file=sys.stderr)
+        die("publish blocked: rewrite these cards to card-rules.md (--force never skips the card face)")
     if errs and not a.force:
         for e in errs:
             print("error: " + e, file=sys.stderr)
-        die("publish blocked by lint (--force publishes anyway)")
+        die("publish blocked by lint (--force skips picture and file checks only)")
     url, d = publish_local(pack, a.session, a.cwd)
     print(url)
     if not d and not daemon_off():
@@ -2436,7 +2950,13 @@ def main(argv=None):
     p.add_argument("topic"); p.add_argument("--days", type=int, default=21); p.add_argument("--json", action="store_true")
     p.add_argument("--no-transcripts", action="store_true"); p.set_defaults(fn=cmd_check)
     p = sub.add_parser("add", help="add or replace one decision from a JSON file")
-    p.add_argument("project"); p.add_argument("file"); p.set_defaults(fn=cmd_add)
+    p.add_argument("project"); p.add_argument("file")
+    p.add_argument("--written-by", help="the agent that drafted the card; publish waits for the main session's vet")
+    p.set_defaults(fn=cmd_add)
+    p = sub.add_parser("vet", help="main session only: after a cold read of the face, mark agent-written cards vetted")
+    p.add_argument("project"); p.add_argument("ids", nargs="+"); p.set_defaults(fn=cmd_vet)
+    p = sub.add_parser("sweep", help="re-lint every open pack and list the cards that fail the card rules")
+    p.add_argument("--quiet", action="store_true", help="print nothing when every pack is clean"); p.set_defaults(fn=cmd_sweep)
     p = sub.add_parser("shoot", help="screenshot a URL or HTML file at 1440 and 390")
     p.add_argument("url"); p.add_argument("--name", required=True); p.add_argument("--project"); p.add_argument("--out")
     p.add_argument("--widths", nargs="+", type=int, default=[1440, 390]); p.add_argument("--storage-state")

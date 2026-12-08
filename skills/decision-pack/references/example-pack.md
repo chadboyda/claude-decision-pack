@@ -17,6 +17,6 @@ After: `<home>/billing-revamp/pack.json`, six cards plus one FYI picture.
 What changed, rule by rule:
 - One decision per card (block 4 became Q-4, Q-5, Q-6).
 - Titles are plain questions; environment names and PR numbers moved to Details.
-- Every card leads with "I recommend X: why".
+- Every card says my pick as "<button words>, because <reason>" (older packs wrote "I recommend X: why"; card-rules.md has the current face).
 - Burned-in legends with internal words (endpoint names, function names) were cropped off; plain callout notes live on the card.
 - History check on each: Q-5 matched an earlier rule about rerunning jobs (Sep 30) and Q-6 matched "turn flags on when live" (Nov 6), so both show "You said yes to A on …" with a "Keep my … answer: A" button (it saves A) instead of a fresh ask.

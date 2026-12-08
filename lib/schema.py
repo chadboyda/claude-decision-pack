@@ -17,8 +17,19 @@ KEYS = ("A", "B", "C")
 # Card context, shown on the card without a click: why it is here, what happens now and after my pick, the risk.
 CONTEXT_MAX = {"why_here": 200, "today": 200, "after": 200, "risk": 160, "how_often": 120, "examples": 120}
 
-DECISION_REQUIRED = ("id", "order", "version", "title", "bluf", "options", "door", "cost_of_wait",
-                     "history_check", "status")
+DECISION_REQUIRED = ("id", "order", "version", "title", "bluf", "options", "door", "history_check", "status")
+# The card face (card-rules.md section 3). A card with any of these, or card_format >= 2, is a new-face card: the face
+# checks in dp.lint are errors for it. An older card keeps loading and gets them as warnings until it is rewritten.
+FACE_FORMAT = 2
+WHY_YOU = ("money", "price", "checkout", "taste", "promise", "one_way", "policy")
+FACE_MAX = {"who": 200, "example": 240, "if_nothing": 200}
+BUTTON_MAX, RESULT_MAX = 24, 120
+
+
+def is_face(d):
+    """True for a card written to the new face (who/example/why_you), or one added since the new face shipped."""
+    return isinstance(d, dict) and (any(d.get(k) for k in ("who", "example", "why_you"))
+                                    or (isinstance(d.get("card_format"), int) and d["card_format"] >= FACE_FORMAT))
 OPTION_REQUIRED = ("key", "button", "result", "undo", "shots")
 SHOT_REQUIRED = ("role", "width", "kind", "path", "viewed")
 
@@ -74,8 +85,8 @@ def validate_option(o, where):
         errs.append(f"{where}.key: must be A, B or C")
     if o.get("undo") not in (None, "easy", "hard"):
         errs.append(f"{where}.undo: must be easy or hard")
-    _maxlen(errs, f"{where}.button", o.get("button"), 18)
-    _maxlen(errs, f"{where}.result", o.get("result"), 90)
+    _maxlen(errs, f"{where}.button", o.get("button"), BUTTON_MAX)
+    _maxlen(errs, f"{where}.result", o.get("result"), RESULT_MAX)
     for i, s in enumerate(o.get("shots") or []):
         errs += validate_shot(s, f"{where}.shots[{i}]")
     return errs
@@ -88,6 +99,18 @@ def validate_decision(d, where):
     for k in DECISION_REQUIRED:
         if k not in d:
             errs.append(f"{where}.{k}: missing")
+    if not is_face(d) and "cost_of_wait" not in d:
+        errs.append(f"{where}.cost_of_wait: missing")  # a new-face card says this in if_nothing
+    for k, n in FACE_MAX.items():
+        if d.get(k) is not None and not _str(d.get(k)):
+            errs.append(f"{where}.{k}: must be a string")
+        _maxlen(errs, f"{where}.{k}", d.get(k), n)
+    if d.get("why_you") is not None and d["why_you"] not in WHY_YOU:
+        errs.append(f"{where}.why_you: must be one of {', '.join(WHY_YOU)}")
+    for k in ("checked_at", "gate_until", "first_shown_at", "version_at", "vetted_at"):
+        v = d.get(k)
+        if v is not None and not (_str(v) and re.match(r"^\d{4}-\d{2}-\d{2}T", v)):
+            errs.append(f"{where}.{k}: must be a UTC ISO time like 2026-12-08T17:00:00Z")
     if "id" in d and not (_str(d["id"]) and ID_RE.match(d["id"])):
         errs.append(f"{where}.id: must look like LP-2")
     if "version" in d and not (isinstance(d["version"], int) and d["version"] >= 1):
@@ -167,6 +190,9 @@ def validate(pack):
     if "project" in pack and not (_str(pack["project"]) and PROJECT_RE.match(pack["project"])):
         errs.append("pack.project: lower-case letters, digits and dashes only")
     _maxlen(errs, "pack.title", pack.get("title"), 60)
+    gb = pack.get("glossary_banned")
+    if gb is not None and not (isinstance(gb, (list, dict)) and all(_str(x) for x in gb)):
+        errs.append("pack.glossary_banned: must be a list of words, or {word: plain word}")
     for i, row in enumerate(pack.get("done_without_asking") or []):
         for k in ("text", "words", "date_local", "source"):
             if k not in row:

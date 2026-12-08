@@ -4,86 +4,308 @@
  "template_version": "0.1.0",
  "artifact_url": null,
  "owner_session": null,
+ "glossary_banned": [
+  "reminder engine"
+ ],
  "done_without_asking": [
-  {"text": "Turned on the beta page", "words": "turn flags on when live", "date_local": "Nov 3, 2026", "source": "ledger"}
+  {
+   "text": "Turned on the new help page",
+   "words": "turn flags on when live",
+   "date_local": "Nov 3, 2026",
+   "source": "ledger"
+  }
  ],
  "fyi": [
-  {"title": "Merge order", "shot": {"role": "diagram", "width": 1440, "kind": "diagram", "path": "{FIX}/strip.png", "viewed": true, "px": [800, 200], "callouts": []}}
+  {
+   "title": "Merge order",
+   "shot": {
+    "role": "diagram",
+    "width": 1440,
+    "kind": "diagram",
+    "path": "{FIX}/strip.png",
+    "viewed": true,
+    "px": [
+     800,
+     200
+    ],
+    "callouts": []
+   }
+  }
  ],
  "decisions": [
   {
-   "id": "Q-1", "order": 1, "version": 1,
-   "title": "Reminder emails: start with a set date?",
-   "bluf": "I recommend A: customers see the date and can skip it.",
-   "context": {"why_here": "You asked on Nov 14 why 3 customers missed a reminder they never set.",
+   "id": "Q-1",
+   "order": 1,
+   "version": 1,
+   "card_format": 2,
+   "title": "Start reminder emails with a date already set?",
+   "who": "Customers who set up a reminder. Today the date box starts empty, so many save no date.",
+   "example": "Ana saved a renewal reminder with no date and missed her renewal. With a set date, it goes out 7 days before.",
+   "bluf": "Set a date, because most customers who miss a reminder never picked one.",
+   "why_you": "taste",
+   "checked_at": "2026-12-08T15:00:00Z",
+   "first_shown_at": "2026-12-08T15:00:00Z",
+   "context": {
+    "why_here": "You asked why 3 customers missed reminders they never dated.",
     "today": "Reminders start blank. Customers pick a date or get no reminder.",
-    "after": "Reminders start with a date 7 days out. Customers can change or skip it.",
+    "after": "Reminders start 7 days out. Customers can change or skip the date.",
     "risk": "Low. One switch turns it off; nothing is sent until the date.",
-    "how_often": "About 40 new reminders a week.",
-    "examples": ["Nov 12: a buyer set no date and missed a renewal."]},
-   "door": "two_way", "gate": "none", "changes_ui": true,
-   "default_key": "A", "default_at": "2026-11-18T23:00:00Z", "default_at_local": "Wed Nov 18 6:00 PM EST",
-   "cost_of_wait": "Reminders wait for a click.",
-   "impact": "About 40 customers a week.", "unknowns": "How often customers undo it.",
-   "details_md": "Evidence: https://example.com/pr/1",
+    "how_often": "About 40 new reminders a week."
+   },
+   "door": "two_way",
+   "gate": "none",
+   "changes_ui": true,
+   "default_key": "A",
+   "default_at": "2026-12-09T23:00:00Z",
+   "default_at_local": "Wed Dec 9 6:00 PM EST",
+   "impact": "About 40 customers a week.",
+   "unknowns": "How often customers undo it.",
+   "details_md": "**Change:** https://example.com/pr/1",
+   "details_summary": "One change, ready to put live",
    "no_visual_reason": null,
-   "history_check": {"searched": ["decisions.jsonl"], "result": "none", "quote": null, "quote_date_local": null, "at": "2026-11-16T17:00:00Z"},
-   "status": "open", "outcome": null, "synced_answer_at": null,
+   "history_check": {
+    "searched": [
+     "decisions.jsonl"
+    ],
+    "result": "none",
+    "quote": null,
+    "quote_date_local": null,
+    "at": "2026-12-08T15:00:00Z"
+   },
+   "status": "open",
+   "outcome": null,
+   "synced_answer_at": null,
    "options": [
-    {"key": "A", "button": "Set a date", "result": "Reminder sends in 2 days unless skipped.", "undo": "easy", "recommended": true,
+    {
+     "key": "A",
+     "button": "Set a date",
+     "result": "Customers see a date 7 days out and can change or skip it.",
+     "undo": "easy",
+     "recommended": true,
      "shots": [
-      {"role": "option-A", "width": 1440, "kind": "real_ui", "path": "{FIX}/ui-a-1440.png", "viewed": true, "px": [1440, 900],
-       "callouts": [{"n": 1, "box": [80, 120, 600, 300], "note": "The date line customers see"},
-                    {"n": 3, "box": [80, 480, 1280, 200], "note": "Skip stops the date"}]},
-      {"role": "option-A", "width": 390, "kind": "real_ui", "path": "{FIX}/ui-a-390.png", "viewed": true, "px": [390, 844],
-       "callouts": [{"n": 1, "box": [16, 80, 358, 240], "note": "The date line customers see"}]}
-     ]},
-    {"key": "B", "button": "No date", "result": "Reminder waits for the customer's click.", "undo": "easy",
+      {
+       "role": "option-A",
+       "width": 1440,
+       "kind": "real_ui",
+       "path": "{FIX}/ui-a-1440.png",
+       "viewed": true,
+       "px": [
+        1440,
+        900
+       ],
+       "callouts": [
+        {
+         "n": 1,
+         "box": [
+          80,
+          120,
+          600,
+          300
+         ],
+         "note": "The date line customers see"
+        },
+        {
+         "n": 3,
+         "box": [
+          80,
+          480,
+          1280,
+          200
+         ],
+         "note": "Skip stops the date"
+        }
+       ]
+      },
+      {
+       "role": "option-A",
+       "width": 390,
+       "kind": "real_ui",
+       "path": "{FIX}/ui-a-390.png",
+       "viewed": true,
+       "px": [
+        390,
+        844
+       ],
+       "callouts": [
+        {
+         "n": 1,
+         "box": [
+          16,
+          80,
+          358,
+          240
+         ],
+         "note": "The date line customers see"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "key": "B",
+     "button": "Leave it empty",
+     "result": "Customers pick a date themselves, and anyone who skips it gets no reminder.",
+     "undo": "easy",
      "shots": [
-      {"role": "option-B", "width": 1440, "kind": "real_ui", "path": "{FIX}/ui-b-1440.png", "viewed": true, "px": [1440, 900], "callouts": []},
-      {"role": "option-B", "width": 390, "kind": "real_ui", "path": "{FIX}/ui-b-390.png", "viewed": true, "px": [390, 844], "callouts": []}
-     ]}
+      {
+       "role": "option-B",
+       "width": 1440,
+       "kind": "real_ui",
+       "path": "{FIX}/ui-b-1440.png",
+       "viewed": true,
+       "px": [
+        1440,
+        900
+       ],
+       "callouts": []
+      },
+      {
+       "role": "option-B",
+       "width": 390,
+       "kind": "real_ui",
+       "path": "{FIX}/ui-b-390.png",
+       "viewed": true,
+       "px": [
+        390,
+        844
+       ],
+       "callouts": []
+      }
+     ]
+    }
    ]
   },
   {
-   "id": "Q-2", "order": 2, "version": 1,
-   "title": "New tiers on Starter and Pro?",
-   "bluf": "I recommend A: Pro only, where prices are already locked.",
-   "context_md": "WHY THIS IS HERE\nPartners asked for more tiers twice this month.\n\nTODAY\nOne tier per plan.\n\nAFTER\n- Pro gets tiers 2 and 3.\n- Starter stays as is.",
-   "impact": "Pro partners, about 12 deals.", "unknowns": "Whether Starter partners ask next.",
-   "door": "two_way", "gate": "none",
-   "default_key": null, "default_at": null, "default_at_local": null,
-   "cost_of_wait": "Tier requests stay refused.",
-   "history_check": {"searched": ["decisions.jsonl"], "result": "doubtful", "quote": "only Pro for now", "quote_date_local": "Nov 6, 2026", "quote_choice_key": "A", "at": "2026-11-16T17:00:00Z"},
-   "status": "open", "outcome": null, "synced_answer_at": null,
+   "id": "Q-2",
+   "order": 2,
+   "version": 1,
+   "card_format": 2,
+   "title": "Spend about $310 to test the automatic listing checker?",
+   "who": "Staff who review every new listing by hand. The test shows if the checker is right 95% of the time.",
+   "example": "In a 9-listing trial on real submissions, it approved no bad listings but gave no answer on 4 good ones.",
+   "bluf": "Spend $310, because the trial approved no bad listings and only the full test can prove 95%.",
+   "if_nothing": "Staff keep reviewing every listing by hand, and the checker stays at 83% right.",
+   "why_you": "money",
+   "checked_at": "2026-12-08T15:00:00Z",
+   "context": {
+    "why_here": "The 9-listing trial finished with no bad approvals.",
+    "risk": "Spend stops at $400 on its own."
+   },
+   "impact": "Up to $400 once.",
+   "unknowns": "How many good listings it leaves undecided at full size.",
+   "details_md": "**Trial:** 9 listings, 0 bad approvals, 4 undecided.\n\n**Estimate:** $310, cap $400, about 5 hours.",
+   "details_summary": "Trial results and the cost estimate",
+   "door": "two_way",
+   "gate": "none",
+   "default_key": null,
+   "default_at": null,
+   "default_at_local": null,
+   "history_check": {
+    "searched": [
+     "decisions.jsonl"
+    ],
+    "result": "none",
+    "quote": null,
+    "quote_date_local": null,
+    "at": "2026-12-08T15:00:00Z"
+   },
+   "status": "open",
+   "outcome": null,
+   "synced_answer_at": null,
    "no_visual_reason": "A cost call with no screen change.",
    "options": [
-    {"key": "A", "button": "Pro only", "result": "Pro customers can add tiers.", "undo": "easy", "recommended": true, "shots": []},
-    {"key": "B", "button": "Both", "result": "Starter and Pro customers can add tiers.", "undo": "easy", "shots": []},
-    {"key": "C", "button": "Neither", "result": "Only staff add tiers.", "undo": "easy", "shots": []}
+    {
+     "key": "A",
+     "button": "Spend $310",
+     "result": "Results in about 5 hours. Spend stops at $400, and we learn if it reaches 95%.",
+     "undo": "easy",
+     "recommended": true,
+     "shots": []
+    },
+    {
+     "key": "B",
+     "button": "Fix gaps first",
+     "result": "Costs about $60 first so it answers on more good listings. Then you decide again.",
+     "undo": "easy",
+     "shots": []
+    },
+    {
+     "key": "C",
+     "button": "Stop the test",
+     "result": "No spend. Staff keep reviewing every new listing by hand.",
+     "undo": "easy",
+     "shots": []
+    }
    ],
    "shots": [
-    {"role": "chart", "width": 1440, "kind": "fact_strip", "path": "{FIX}/strip.png", "viewed": true, "px": [800, 200], "callouts": []}
+    {
+     "role": "chart",
+     "width": 1440,
+     "kind": "fact_strip",
+     "path": "{FIX}/strip.png",
+     "viewed": true,
+     "px": [
+      800,
+      200
+     ],
+     "callouts": []
+    }
    ]
   },
   {
-   "id": "Q-3", "order": 3, "version": 1,
-   "title": "Turn on the 4 switches?",
-   "bluf": "I recommend A: the code is live and off.",
-   "context": {"why_here": "The code shipped Nov 10 with its 4 switches off.", "today": "No reminder emails go out.",
-    "after": "Reminders go out on their dates.", "risk": "Real emails to customers; they cannot be unsent."},
-   "impact": "Every customer with a reminder.", "unknowns": "None known.",
-   "details_md": "**Switches:** REMINDERS_ON, REMINDERS_DIGEST, REMINDERS_SMS, REMINDERS_PUSH.\n\n**Backtest:** 120 reminders, 0 errors.",
-   "details_summary": "4 switch names, 30-day backtest",
-   "door": "one_way", "gate": "none",
-   "default_key": null, "default_at": null, "default_at_local": null,
-   "cost_of_wait": "Customers get no reminders.",
-   "history_check": {"searched": ["decisions.jsonl"], "result": "none", "quote": null, "quote_date_local": null, "at": "2026-11-16T17:00:00Z"},
-   "status": "open", "outcome": null, "synced_answer_at": null,
-   "no_visual_reason": "Switches have no screen of their own.",
+   "id": "Q-3",
+   "order": 3,
+   "version": 1,
+   "card_format": 2,
+   "title": "Turn on reminder emails for every customer?",
+   "who": "Every customer with a saved reminder. Today no reminder emails go out.",
+   "example": "1,240 customers have reminders saved. With a yes, the first 80 emails go out at 9 AM.",
+   "bluf": "Turn them on, because a replay on 120 past reminders sent every one on time.",
+   "if_nothing": "Customers keep getting no reminder emails until you answer.",
+   "why_you": "one_way",
+   "checked_at": "2026-12-08T15:00:00Z",
+   "context": {
+    "why_here": "The emails are ready and switched off.",
+    "risk": "Sent emails cannot be unsent."
+   },
+   "impact": "Every customer with a reminder.",
+   "unknowns": "None known.",
+   "details_md": "**Switches:** REMINDERS_ON, REMINDERS_DIGEST, REMINDERS_SMS, REMINDERS_PUSH.\n\n**Replay:** 120 reminders, 0 errors.",
+   "details_summary": "4 switch names, replay on 120 past reminders",
+   "door": "one_way",
+   "gate": "none",
+   "default_key": null,
+   "default_at": null,
+   "default_at_local": null,
+   "history_check": {
+    "searched": [
+     "decisions.jsonl"
+    ],
+    "result": "none",
+    "quote": null,
+    "quote_date_local": null,
+    "at": "2026-12-08T15:00:00Z"
+   },
+   "status": "open",
+   "outcome": null,
+   "synced_answer_at": null,
+   "no_visual_reason": "Emails have no screen of their own.",
    "options": [
-    {"key": "A", "button": "Turn on", "result": "Reminders start tomorrow 9 AM.", "undo": "hard", "recommended": true, "shots": []},
-    {"key": "B", "button": "Wait", "result": "Nothing changes.", "undo": "easy", "shots": []}
+    {
+     "key": "A",
+     "button": "Turn them on",
+     "result": "Customers start getting reminder emails on their dates. Sent emails cannot be unsent.",
+     "undo": "hard",
+     "recommended": true,
+     "shots": []
+    },
+    {
+     "key": "B",
+     "button": "Keep them off",
+     "result": "Customers get no reminder emails, and saved reminders stay unused.",
+     "undo": "easy",
+     "shots": []
+    }
    ],
    "shots": []
   }

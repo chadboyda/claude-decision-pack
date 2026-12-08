@@ -92,7 +92,7 @@ class TestPage(unittest.TestCase):
                                                        "DP_STATE_DIR", "DP_NO_DAEMON")}
         os.environ.update(DECISION_PACK_HOME=cls.tmp, XDG_CONFIG_HOME=str(Path(cls.tmp) / "config"),
                           DP_TIMEZONE="America/New_York", DP_STATE_DIR=str(Path(cls.tmp) / "state"), DP_NO_DAEMON="1")
-        pack = json.loads((FIX / "sample-pack.json").read_text().replace("{FIX}", str(FIX)))
+        pack = json.loads((FIX / "legacy-pack.json").read_text().replace("{FIX}", str(FIX)))
         dp.save_pack(pack)
         cls.local = dp.local_html(pack)
         html = cls.local.read_text()
@@ -173,7 +173,7 @@ class TestPage(unittest.TestCase):
                 frame = pg.locator("#d-Q-1 .frame").first
                 width = int(frame.get_attribute("data-width"))
                 img = frame.locator("img").bounding_box()
-                pack = json.loads((FIX / "sample-pack.json").read_text().replace("{FIX}", str(FIX)))
+                pack = json.loads((FIX / "legacy-pack.json").read_text().replace("{FIX}", str(FIX)))
                 shot = [s for s in pack["decisions"][0]["options"][0]["shots"] if s["width"] == width][0]
                 k = img["width"] / shot["px"][0]
                 for c in shot["callouts"]:
@@ -787,7 +787,7 @@ class TestWordBudget(unittest.TestCase):
         old = {k: os.environ.get(k) for k in ("DECISION_PACK_HOME", "DP_NO_DAEMON")}
         os.environ.update(DECISION_PACK_HOME=tmp, DP_NO_DAEMON="1")
         try:
-            pack = json.loads((FIX / "sample-pack.json").read_text().replace("{FIX}", str(FIX)))
+            pack = json.loads((FIX / "legacy-pack.json").read_text().replace("{FIX}", str(FIX)))
             for d in pack["decisions"]:
                 d["context"] = CAPPED_BRIEFS[d["id"]]
                 d.pop("context_md", None)
@@ -844,7 +844,7 @@ class TestMissingContext(unittest.TestCase):
         old = os.environ.get("DECISION_PACK_HOME")
         os.environ["DECISION_PACK_HOME"] = tmp
         try:
-            pack = json.loads((FIX / "sample-pack.json").read_text().replace("{FIX}", str(FIX)))
+            pack = json.loads((FIX / "legacy-pack.json").read_text().replace("{FIX}", str(FIX)))
             d = [x for x in pack["decisions"] if x.get("status") == "open"][0]
             for k in ("context", "context_md"):
                 d.pop(k, None)
@@ -882,3 +882,148 @@ class TestLegacyContext(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(sync_playwright is None, "playwright not installed")
+class TestFacePage(unittest.TestCase):
+    """The new card face (card-rules.md): plain fields lead, in one order at 1440 and 390; broken, stale and answered
+    cards show no answer buttons; everything else is under one closed "More detail" fold."""
+
+    @classmethod
+    def setUpClass(cls):
+        import copy
+        import datetime as dt
+        cls.tmp = tempfile.mkdtemp(prefix="dp-face-page-")
+        cls.old_env = {k: os.environ.get(k) for k in ("DECISION_PACK_HOME", "XDG_CONFIG_HOME", "DP_TIMEZONE",
+                                                       "DP_STATE_DIR", "DP_NO_DAEMON")}
+        os.environ.update(DECISION_PACK_HOME=cls.tmp, XDG_CONFIG_HOME=str(Path(cls.tmp) / "config"),
+                          DP_TIMEZONE="America/New_York", DP_STATE_DIR=str(Path(cls.tmp) / "state"), DP_NO_DAEMON="1")
+        pack = json.loads((FIX / "sample-pack.json").read_text().replace("{FIX}", str(FIX)))
+        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for d in pack["decisions"]:
+            d["checked_at"] = now
+        broken = copy.deepcopy(pack["decisions"][1])
+        broken.update(id="Q-4", order=4, title="Board lint hits: fix or waive?")
+        stale = copy.deepcopy(pack["decisions"][1])
+        stale.update(id="Q-5", order=5, checked_at="2026-11-01T00:00:00Z", who="Staff in a second group, 4 people.",
+                     bluf="Spend $310, because the second group waits on it too.")
+        pack["decisions"] += [broken, stale]
+        dp.save_pack(pack)
+        html = dp.local_html(pack).read_text()
+        start = html.index("<script>window.DP_LOCAL_PACK=")
+        end = html.index("</script>", start) + len("</script>")
+        seed = html[start:end].replace("window.DP_LOCAL_PACK=", "window.DP_LOCAL_PACK=window.DP_SEED=")
+        cls.live = Path(cls.tmp) / "live.html"
+        cls.live.write_text(html[:start] + seed + FAKE_DAEMON + html[end:])
+        cls.pw = sync_playwright().start()
+        cls.browser = cls.pw.chromium.launch()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.pw.stop()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+        for k, v in cls.old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    page = TestPage.page
+
+    FACE_ORDER = r"""(id)=>{
+      var el = document.getElementById("d-" + id), out = [];
+      [].forEach.call(el.children, function(c){ var b = c.getBoundingClientRect(); if (b.height) out.push([c.className || c.tagName, Math.round(b.top)]); });
+      return out;
+    }"""
+
+    def test_face_order_same_at_both_widths(self):
+        for w in (1440, 390):
+            ctx, pg = self.page(self.live, w)
+            try:
+                rows = pg.evaluate(self.FACE_ORDER, "Q-2")
+                names = [r[0] for r in rows]
+                want = ["q", "what", "opts face", "pick", "ifn", "alts esc", "notebtn", "more", "cfoot"]
+                self.assertEqual([n for n in names if n in want], want, (w, names))
+                tops = [r[1] for r in rows]
+                self.assertEqual(tops, sorted(tops), (w, rows))  # one reading column, top to bottom
+                card = pg.locator("#d-Q-2")
+                self.assertEqual(card.locator(".chip").count(), 0)  # no id or undo chips on the face
+                self.assertIn("For example:", card.locator(".what").inner_text())
+                self.assertTrue(card.locator(".pick").inner_text().startswith("My pick: Spend $310, because"))
+                self.assertIn("If you do nothing: Staff keep reviewing", card.locator(".ifn").inner_text())
+                self.assertEqual(pg._errors, [])
+            finally:
+                ctx.close()
+
+    def test_default_writes_if_nothing_and_tags_sit_on_answers(self):
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            q1 = pg.locator("#d-Q-1")
+            self.assertEqual(q1.locator(".ifn").inner_text(),
+                             "If you do nothing: No answer by Wed Dec 9 6:00 PM EST: Set a date. "
+                             "Customers see a date 7 days out and can change or skip it.")
+            self.assertIn("My pick", q1.locator(".opt.rec .b").inner_text())
+            q3 = pg.locator("#d-Q-3")
+            self.assertIn("Hard to undo", q3.locator(".opt.rec .b").inner_text())
+            self.assertEqual(q3.locator(".opt:not(.rec) .tag").count(), 0)
+            # the taste card shows its picture on the face, capped at 320 px; others keep theirs under More detail
+            img = q1.locator(".what .tshot img").bounding_box()
+            self.assertLessEqual(img["height"], 321)
+            self.assertEqual(pg.locator("#d-Q-2 .what img").count(), 0)
+        finally:
+            ctx.close()
+
+    def test_more_detail_is_closed_and_plain(self):
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            det = pg.locator("#d-Q-1 details.more")
+            self.assertFalse(det.evaluate("e => e.open"))
+            summary = det.locator("summary").inner_text()
+            self.assertIn("Why it's here", summary)
+            self.assertNotIn("http", summary)
+            self.assertNotIn("http", pg.locator("#d-Q-1").evaluate(
+                "el => [].map.call(el.children, c => c.tagName === 'DETAILS' ? c.querySelector('summary').innerText : c.innerText).join(' ')"))
+        finally:
+            ctx.close()
+
+    def test_broken_and_stale_cards_have_no_buttons(self):
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            q4, q5 = pg.locator("#d-Q-4"), pg.locator("#d-Q-5")
+            self.assertIn("I'm rewriting this card. No answer needed yet.", q4.inner_text())
+            self.assertIn("This may be out of date. I'm checking it again.", q5.inner_text())
+            for c in (q4, q5):
+                self.assertEqual(c.locator("button").count(), 0)
+            self.assertIn("3 questions, about 2 minutes", pg.locator("#counts").inner_text())
+            self.assertIn("Done without asking you (1)", pg.locator("#done").inner_text())
+        finally:
+            ctx.close()
+
+    def test_answered_card_says_so_and_can_change(self):
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.locator("#d-Q-2 .opt").nth(1).click()
+            pg.wait_for_timeout(300)
+            card = pg.locator("#d-Q-2")
+            self.assertIn("You answered on", card.inner_text())
+            self.assertIn("Fix gaps first. I'm acting on it.", card.inner_text())
+            self.assertEqual(card.locator(".opt").count(), 0)
+            card.locator(".changebtn").click()
+            pg.wait_for_timeout(200)
+            self.assertEqual(pg.locator("#d-Q-2 .opt").count(), 3)
+        finally:
+            ctx.close()
+
+    def test_phone_first_screen_holds_question_example_and_pick(self):
+        ctx, pg = self.page(self.live, 390, hash_="#d-Q-2")
+        try:
+            pg.wait_for_timeout(300)
+            card = pg.locator("#d-Q-2")
+            top = card.bounding_box()["y"]
+            bottom = card.locator(".pick").bounding_box()
+            self.assertLess(bottom["y"] + bottom["height"] - top, 844, "question, example and pick fit one phone screen")
+            self.assertTrue(self.no_hscroll(pg) if hasattr(self, "no_hscroll") else
+                            pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"))
+        finally:
+            ctx.close()

@@ -11,8 +11,8 @@ CLI: `decision-pack` (`${CLAUDE_PLUGIN_ROOT}/bin/decision-pack`, or `python3 -I 
 
 ## Who does what
 
-- Subagents may build pack files (pack.json, shots) and run `check`, `shoot`, `mark`, `lint`.
-- Only the main session publishes, files Todo Watch cards and tells the user. Its plugin monitor receives the answers.
+- Subagents may draft cards (`decision-pack add <project> <card.json> --written-by <agent name>`), build shots and run `check`, `shoot`, `mark`, `lint`.
+- Only the main session vets, publishes, files Todo Watch cards and tells the user. A card with `written_by` is refused at publish until the main session reads it cold (step 5) and runs `decision-pack vet <project> <id>...`. Its plugin monitor receives the answers.
 
 ## The loop
 
@@ -24,17 +24,34 @@ For each candidate question:
    - Already answered: do not ask. Act on it. Add a `done_without_asking` row: `{text, words, date_local, source}`.
    - Covered by a standing rule the user set: act now, same strip.
    - Doubtful match: make the card with `history_check.result: "doubtful"`, the `quote` + `quote_date_local`, and `quote_choice_key` (the option those words picked). If that is not my pick, add `new_fact` (what changed since, one line). The page says "You said yes to B (keep the date) on Nov 4. New fact: … So I now pick A." and a "Keep my Nov 4 answer: B" button that saves B. Lint fails without them.
-   - Only the user can decide (new visuals, checkout or pricing, one-way doors, real taste calls, unapproved spend): make a card.
+   - Our own process (warnings, waivers, review gaps, files in scope, ranking or order of our work, closing merged or covered work, "finish X before you look"): never a card. Decide it, act, and add a plain `done_without_asking` line.
+   - A free fix exists later (filter at training time, a follow-up change, a switch we can turn off): never a card. Decide it.
+   - Stale or moot (the date passed, the freeze ended, the thing shipped or was turned on): close it with the fact; never re-ask.
+   - Only the user can decide, and the call is one of `why_you` money, price, checkout, taste, promise, one_way or policy: make a card.
 4. Write `history_check` `{searched, result, quote, quote_date_local, at}` on every card. Lint fails without it.
 
 ### 2. Batch
-- One pack per project (`decision-pack init <project> --title "..."`). At most 5 open cards; the rest wait for the next send.
+- One pack per project (`decision-pack init <project> --title "..."`). At most 5 open cards; the rest wait for the next send. One run that produces more than 5 cards merges or cuts them; two cards with the same pick reason are one card or none. Lint warns above 7 open cards and fails above 10.
 - One card is one decision. Split bundled asks. Non-decisions (merge order, FYI) go in `fyi` as a picture with no buttons.
 - Send when the first card blocks work or at the end of the turn. At most one send per project per hour unless a card blocks urgent work.
 - `order`: quick, urgent cards first (cost of waiting ÷ time to decide).
 
 ### 3. Write the card
-Read `references/card-rules.md`. Write each card as a JSON file and add it with `decision-pack add <project> <card.json>` (same id replaces; it prints schema errors). The full card shape is `${CLAUDE_PLUGIN_ROOT}/lib/fixtures/sample-pack.json`; required fields: `id, order, version, title, bluf, options, door, cost_of_wait, history_check, status`, and per option `key, button, result, undo, shots`. If the answer will set a rule the user wants kept, set `standing_rule` (the rule text); a page answer then writes the ledger line itself (when a ledger is configured). In short: the title is a plain question, 60 characters or fewer, no PR/ticket/file IDs. `bluf` = "I recommend A: <one-line why>." 2-3 options, exactly one `recommended`, buttons of one or two words, `result` says what happens. `door` one_way/two_way. Defaults only on two-way, ungated cards, with `default_at` and `default_at_local`. Items inside a change freeze are `gate: freeze`. PR numbers, paths and links live only in `details_md`. Every open card has a brief (`context`): `why_here` up to 3 bullets of 14 words or fewer; `today`, `after` and `risk` 20 words or fewer each. `decision-pack lint` fails a card over a cap and names the line to cut; move the detail to `details_md`.
+Read `references/card-rules.md` first, every time. The reader has zero context and about 10 seconds. The face must let a smart friend who does not work here say: what is asked, who changes and how (one real case), what each answer does in real life, my pick and why, and what happens if nobody answers.
+
+Write each card as a JSON file and add it with `decision-pack add <project> <card.json>` (same id replaces; it prints schema and face errors). The full shape is `${CLAUDE_PLUGIN_ROOT}/lib/fixtures/sample-pack.json`. The face, in reading order:
+- `title`: one plain question, 12 words or fewer, 60 characters, one "?" at the end, no label before a colon. Name the person or thing it changes.
+- `who`: one sentence, 25 words: the people it changes and what they see, get, pay or wait for.
+- `example`: one real case with a name, a number or a $ amount, before and after, 30 words.
+- `options` (2-3): `button` 2 to 4 plain action words (24 characters, never "As built"/"Go"/"Option A"); `result` 8 to 20 words saying what is true in real life after it (never an engineering step); `undo` easy/hard; exactly one `recommended`.
+- `bluf` (my pick): "<button words>, because <one reason that matters to them>." One sentence, 25 words. Never "I recommend A".
+- `if_nothing`: what happens to people or money if nobody answers, 25 words. Leave it out when the card has a default: the page writes "No answer by <time>: <button>. <result>".
+- `why_you` (money, price, checkout, taste, promise, one_way, policy) and `checked_at` (UTC, when I last confirmed it is still true; lint fails after 72 hours).
+- Everything else goes under "More detail": `context` (why_here, today, after, risk, how_often, examples), `impact`, `unknowns`, pictures (except on a taste card, where the before/after picture shows under the example), and `details_md` with a plain `details_summary` (no links). PR numbers, ticket ids, switch names, file paths and other card ids live only in `details_md`.
+
+Also required: `id, order, version, door, history_check, status`; per option `key, button, result, undo, shots`. `door` one_way/two_way. Defaults only on two-way, ungated cards, with `default_at` and `default_at_local`, at least 4 hours after the card first shows and 2 hours after its last change. Items inside a change freeze are `gate: freeze` with `gate_until`. Set `standing_rule` when the answer becomes a rule. A changed card keeps its id with `version + 1`, one final answer, no "Update:" text.
+
+Before `add`, run the face through the copywriting and humanizer passes: plain words, benefit first, no jargon or project names (`lib/jargon.json` lists them; add a project's own words to `glossary_banned` in pack.json), no AI tells (contrast reveals, colon reveals, em dashes, lists of three for rhythm, "seamless", "robust").
 
 ### 4. Pictures
 Read `references/visuals.md`. Every card gets a picture: before/after `pair` for live UI, `mock` for UI that does not exist, one shot per option for variants, `diagram` for flows, `chart` for money and counts, `output` for chat/email/admin output, `fact_strip` (+ `no_visual_reason`) for a pure cost call. 1440 first, then 390. Gated cards need a before/after pair at both widths.
@@ -48,12 +65,22 @@ decision-pack shrink <image>                               # under 600 KB, 1440 
 ```
 **Read every PNG with the Read tool**, then `decision-pack viewed <ID> <png> --project <p>`. Callout notes say what the user sees and what happens next, 90 characters or fewer, no PR/ticket/file words.
 
-### 5. Lint
-`decision-pack lint <project>` must say "lint clean". It blocks publish.
+### 5. Lint, then read every card cold (main session)
+1. `decision-pack lint <project>` must say "lint clean". Face errors block publish even with `--force` (which skips picture and file checks only). Never pass `--force` to get a card out: rewrite the card.
+2. Cold read. For each card, write one line per question from the face only (title, who, example, answers, my pick, if nothing):
+   - What is asked?
+   - Who changes, and how? (one real case)
+   - What does each answer do in real life?
+   - What do I pick, and why?
+   - What happens if nobody answers?
+   If any line needs a word from outside the face, rewrite the card. If the card fails "their kind of call" (step 1), take it off and decide it yourself. If its facts are over 72 hours old, name a past date, carry an ended freeze, or ask about something that shipped, re-check it or close it with the fact.
+3. Agent-written cards: after the cold read passes, `decision-pack vet <project> <id>...`. Publish refuses a card with `written_by` and no fresh `vetted_at`.
+4. `decision-pack sweep` re-lints every open pack (the SessionStart hook runs it). Fix or close every card it lists before any new send. On the page, a card that breaks the face shows "I'm rewriting this card. No answer needed yet." and a card not re-checked in 72 hours shows "This may be out of date. I'm checking it again."; neither shows answer buttons.
 
 ### 6. Publish (main session)
-1. `decision-pack publish <project>`: lints, writes the pack's `local` block (URL, this cwd, this session as owner), registers it, starts the daemon if needed and prints the URL. Re-run it after any change; it is idempotent. Cards change live: every `pack.json` write shows on an open page within a second.
+1. `decision-pack publish <project>`: lints, stamps `first_shown_at` on each open card, writes the pack's `local` block (URL, this cwd, this session as owner), registers it, starts the daemon if needed and prints the URL. Re-run it after any change; it is idempotent. Cards change live: every `pack.json` write shows on an open page within a second.
 2. `decision-pack open <project>` opens it in the browser (or print it with `decision-pack url <project>`).
+3. Open the served page at 390 px and read the first card cold. If its question, example and my pick do not fit on the first screen, shorten the card before telling the user it is ready.
 
 Nothing to seed, upload or watch: shots are served from their paths on disk, answers land in `<project>/store/responses/`, and the plugin monitor delivers them to the owning session (`references/local-server.md`). The rare public share is `decision-pack export-artifact <project>` (`references/artifact-export.md`).
 
@@ -63,8 +90,8 @@ Only when `todo_watch_bin` is configured. `decision-pack tw-link <project>` prin
 ### 8. Tell the user once
 One message, 6 lines or fewer, then `decision-pack sent <project>`:
 ```
-3 decisions for Billing revamp: <pack url>
-Q-1 Reminder emails: start with a set date? → I pick A · goes with A Wed 6 PM EST
+3 decisions for Billing revamp, about 2 minutes: <pack url>
+Start reminder emails with a date already set? → my pick: Set a date · goes with it Wed 6 PM EST
 …
 Say "ok" to take all my picks.
 ```
@@ -97,10 +124,12 @@ Defaults apply only after the page answers are read (`sync --apply`, or `due` on
 - No decision question in chat text. One line plus the link.
 - Never log an agent's spec as the user's call (`record --source agent` is refused).
 - Never re-ask a decided card. A change after deciding is a new instruction.
+- Any saved answer (a pick, "Something else", a note, "Show me more first") is acted on and the card resolved within 24 hours. Lint fails an open card with an answer to its current version.
+- Defaults never apply while the page reports the card in view or a note drafted on it; `sync --apply` holds that default 2 hours.
 - Store user ids only, never names. Times in the configured zone (`timezone`, default the system zone). Full absolute paths.
 
 ## References (read when the step needs them)
-- `references/card-rules.md`: field limits and wording rules. Read before writing any card (step 3).
+- `references/card-rules.md`: what may become a card, the face in reading order, banned words, dates and defaults. Read before writing any card (step 3).
 - `references/visuals.md`: picture kinds, shot records, callouts, sizes. Read before making pictures (step 4).
 - `references/local-server.md`: the daemon, its port and state, the API guards, the answer queue and troubleshooting. Read when a page does not load or answers do not arrive.
 - `references/artifact-export.md`: the claude.ai Artifact copy for a rare public share (capabilities, seed batches, poll). Read only for `export-artifact`.

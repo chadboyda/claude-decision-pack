@@ -26,12 +26,13 @@ Spec: `SPEC.md`. How Claude runs it: `skills/decision-pack/SKILL.md`.
   `lib/store.py` — the storage both sides share (atomic writes, locks, versions, events, queue).
   `lib/daemon_ctl.py` — `ensure`, the monitor and the internal calls. `lib/migrate.py` — `migrate`.
 - `bin/decision-pack` → `lib/dp.py` — `init, check, add, shoot, mark, pair, crop, shrink, trim, viewed,
-  lint, publish, url, open, sync, ingest, record, mirrored, outcome, due, status, sync-plan, tw-link,
+  lint, vet, sweep, publish, url, open, sync, ingest, record, mirrored, outcome, due, status, sync-plan, tw-link,
   local, register, poll, sent, hook, ensure, serve, monitor, ctl, migrate, export-artifact` (and
   `render`, `seed` for an export). Stdlib plus Pillow; `shoot` needs Playwright with Chromium.
-- `lib/schema.py` — pack.json checks. `lib/vendor/` — pinned copies of the screenshot and
+- `lib/schema.py` — pack.json checks. `lib/jargon.json` — words the card face may not use, each with its plain word
+  (add your own in `~/.config/decision-pack/jargon.txt` or a pack's `glossary_banned`). `lib/vendor/` — pinned copies of the screenshot and
   annotation helpers (`shoot.py`, `annotate.py`, `_page.py`).
-- `hooks/hooks.json` — a SessionStart hook (starts the daemon, names packs to read back) and a Stop
+- `hooks/hooks.json` — a SessionStart hook (starts the daemon, names packs to read back, runs `sweep`) and a Stop
   hook (flags a chat question with no pack link). `monitors/monitors.json` — the monitor that wakes the
   session when answers land. `hooks/register.ts` — a status line ("3 open · next due 5:00 PM EST · 1 not
   closed", UI only), `/decision-pack [status | open <project> | poll | sync <project> | due | local <project>]`,

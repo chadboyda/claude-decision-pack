@@ -325,7 +325,9 @@
   /* Which Claude session takes this pack's answers: the live sessions in its folder, and the page's pick. */
   var route = {
     sessions:function(){ return req("GET", API + "/sessions"); },
-    choose:function(id){ return req("POST", API + "/route", JSON.stringify({session:id || ""}), "application/json"); }
+    choose:function(id){ return req("POST", API + "/route", JSON.stringify({session:id || ""}), "application/json"); },
+    /* which cards are on screen and which have a note drafted; the daemon holds a default while he reads */
+    beat:function(o){ return req("POST", API + "/heartbeat", JSON.stringify(o || {}), "application/json"); }
   };
 
   var runtime = {use:function(name){
