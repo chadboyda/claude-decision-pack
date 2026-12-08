@@ -531,6 +531,61 @@ TEXT_FIELDS = ("title", "bluf", "cost_of_wait", "impact", "unknowns")
 LOCAL_URL_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost):478\d\d/")
 
 
+# Word caps on the brief, so a card can be read from the first screen (card-rules.md).
+WHY_BULLETS, WHY_BULLET_WORDS, BRIEF_WORDS = 3, 14, 20
+BULLET = re.compile(r"^([-*\u2022]|\d+[.)])\s+")
+MD_HEADING = re.compile(r"^(?:#{1,4}\s+(.+?)|(?=.*[A-Z]{3})([A-Z][A-Z0-9 '\u2019&/()-]{2,40}))\s*:?$")
+
+
+def words(text):
+    """Words as a reader sees them (and as the page test counts them): whitespace tokens with a letter or digit."""
+    return len([t for t in re.sub(r"[*`_#>]", " ", text or "").split() if re.search(r"\w", t)])
+
+
+def brief_parts(d):
+    """The card's brief as {why, today, after, risk}: from context fields, or from context_md headings.
+    Keep the heading and key rules in step with isHeading/ctxBlock/ctxKind in assets/pack.html."""
+    c = d.get("context")
+    if isinstance(c, dict):
+        return {k: c.get(f) or "" for k, f in (("why", "why_here"), ("today", "today"), ("after", "after"), ("risk", "risk"))}
+    out, key = {}, None
+    for line in (d.get("context_md") or "").split("\n"):
+        m = MD_HEADING.match(line.strip())
+        if m:
+            label = (m.group(1) or m.group(2)).strip().lower()
+            key = ("why" if label.startswith("why") else "today" if re.match(r"(today|now|before)\b", label)
+                   else "after" if re.match(r"(after|if yes|with (my pick|a))\b", label)
+                   else "risk" if label.startswith("risk") else None)
+            if key in out:
+                key = None  # the page shows a second WHY... section as its own row; the cap is on the first
+            continue
+        if key:
+            out[key] = (out.get(key, "") + "\n" + line).strip()
+    return out
+
+
+def why_items(text):
+    """The why's bullets; a why with no bullets counts each line as one item."""
+    lines = [l.strip() for l in (text or "").split("\n") if l.strip()]
+    bullets = [l[BULLET.match(l).end():] for l in lines if BULLET.match(l)]
+    return bullets or lines
+
+
+def lint_brief(did, d):
+    """Over-cap brief lines, each naming the exact text to cut."""
+    errs, parts = [], brief_parts(d)
+    items = why_items(parts.get("why"))
+    if len(items) > WHY_BULLETS:
+        errs.append(f"{did}: why has {len(items)} bullets (max {WHY_BULLETS}); cut: {items[WHY_BULLETS]!r}")
+    for i, x in enumerate(items[:WHY_BULLETS], 1):
+        if (n := words(x)) > WHY_BULLET_WORDS:
+            errs.append(f"{did}: why bullet {i} is {n} words (max {WHY_BULLET_WORDS}); cut: {x!r}")
+    for k in ("today", "after", "risk"):
+        if (n := words(parts.get(k))) > BRIEF_WORDS:
+            errs.append(f"{did}: {k} is {n} words (max {BRIEF_WORDS}); cut: {parts[k].strip()!r}")
+    return errs
+
+
 def lint(pack):
     errors, warns = list(schema.validate(pack)), []
     project = pack.get("project", "")
@@ -613,6 +668,7 @@ def lint(pack):
             if not d.get("context") and not d.get("context_md") and not legacy_context(d):
                 errors.append(f"{did}: no context (why it's here, today, after, risk); add context.why_here, "
                               "today, after and risk, or context_md. He cannot decide a card without it")
+            errors.extend(lint_brief(did, d))
             for k in ("impact", "cost_of_wait", "unknowns"):
                 if not (d.get(k) or "").strip():
                     warns.append(f"{did}: {k} is empty; it shows on the card")

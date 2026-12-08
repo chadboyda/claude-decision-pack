@@ -187,7 +187,8 @@ article.card.hl{outline:2px solid var(--focus);outline-offset:3px}
 .opt.rec .k{background:transparent;color:var(--accent-fg);border-color:color-mix(in srgb,var(--accent-fg) 35%,transparent)}
 .opt.rec .r{color:color-mix(in srgb,var(--accent-fg) 78%,transparent)}
 .opt.rec .u{color:color-mix(in srgb,var(--accent-fg) 62%,transparent)}
-.opt.rec .u::before{content:"My pick · ";color:var(--accent-fg);font-weight:600}
+.opt.rec .u::before{content:"My pick";color:var(--accent-fg);font-weight:600}
+.opt.rec .u:not(:empty)::before{content:"My pick · "}
 .opt.rec .yours{color:inherit}
 .opt[aria-pressed="true"]{box-shadow:inset 0 0 0 2px var(--blue)}
 .opt[aria-pressed="true"] .k{background:var(--blue);border-color:var(--blue);color:var(--accent-fg)}
@@ -320,12 +321,13 @@ h2.sect{font-size:.82rem;font-weight:600;color:var(--muted);margin:24px 0 10px}
 @media (min-width:900px){
   .tools{flex-wrap:nowrap}
   .next{flex:0 1 auto;order:2;text-align:right}
-  article.card.open{grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:36px;align-items:start;padding:28px 32px}
+  article.card.open{grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:36px;row-gap:28px;align-items:start;padding:32px}
+  .opt{padding:16px 18px;min-height:64px}
   article.card.open.has-pic{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
   article.card.open.has-ctx{grid-template-columns:minmax(0,11fr) minmax(0,9fr)}
   article.card.open .chead,article.card.open .ev,article.card.open > .span,article.card.open > .ctx.band{grid-column:1 / -1}
   article.card.open.wide{grid-template-columns:minmax(0,11fr) minmax(0,9fr)}
-  .ctx.band{display:flex;flex-wrap:wrap;gap:16px 32px;padding:16px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .ctx.band{display:flex;flex-wrap:wrap;gap:20px 40px;padding:20px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
   .ctx.band .row{flex:1 1 180px;grid-template-columns:minmax(0,1fr);align-content:start;gap:4px;padding:0;border:0}
   .ctx.band .row.cut .lab{grid-row:1}
   .ctx.band .row.cut .val{grid-column:1;grid-row:2}
@@ -882,7 +884,7 @@ function ctxBlock(d){
     }
     /* why and risk are cut to two lines (risk to one on the phone), each with its own More */
     var kind = ctxKind(x.key), cut = kind !== "other", k = d.id + "-" + kind, isOpenRow = cut && S.whyOpen[k];
-    box.appendChild(h("div", {"class":"row k-" + kind + (x.label ? "" : " solo") + (kind === "why" ? " why" : "") + (cut ? " cut" : "") + (isOpenRow ? " open" : "")},
+    box.appendChild(h("div", {"data-key":x.key, "class":"row k-" + kind + (x.label ? "" : " solo") + (kind === "why" ? " why" : "") + (cut ? " cut" : "") + (isOpenRow ? " open" : "")},
       x.label ? h("span", {"class":"lab", text:x.label}) : null,
       cut ? h("button", {type:"button", "class":"more", id:"more-" + k, "aria-controls":"val-" + k, "aria-expanded":String(!!isOpenRow),
         "aria-label":(isOpenRow ? "Less of " : "More of ") + (x.label || "this").toLowerCase(),
@@ -978,15 +980,22 @@ function card(d){
   el.classList.add(pic ? "has-pic" : realCtx ? "has-ctx" : "plain");
   if (wide) el.classList.add("wide");
   var lead = h("div", {"class":"lead"}), side = h("div", {"class":"side"});
-  var facts = factsBlock(d);
+  var facts = factsBlock(d), extra = null;
   if (pic && wide){ pic.classList.add("span"); el.appendChild(pic); if (ctx) lead.appendChild(ctx); if (facts) lead.appendChild(facts); facts = null; }
-  else if (pic){ if (ctx){ ctx.classList.add("band"); el.appendChild(ctx); } lead.appendChild(pic); }
+  else if (pic){
+    if (ctx){
+      /* the band above the picture keeps why, today/after and risk; how often and examples go after the answers */
+      var rest = [].filter.call(ctx.children, function(x){ return /^(how often|examples)$/.test(x.getAttribute("data-key") || ""); });
+      if (rest.length){ extra = h("div", {"class":"ctx extra", "aria-label":"More context"}); rest.forEach(function(x){ extra.appendChild(x); }); }
+      if (ctx.children.length){ ctx.classList.add("band"); el.appendChild(ctx); }
+    }
+    lead.appendChild(pic);
+  }
   else if (ctx && realCtx) lead.appendChild(ctx);
   else if (ctx) side.appendChild(ctx);
   if (maybe) side.appendChild(maybe);
   side.appendChild(h("p", {"class":"pick", text:d.bluf}));
   if (nvr) side.appendChild(nvr);
-  if (facts) side.appendChild(facts);
   var opts = h("div", {"class":"opts", role:"group", "aria-label":"Answers"});
   (d.options||[]).forEach(function(o){
     var chosen = r && r.choice_key === o.key;
@@ -997,7 +1006,8 @@ function card(d){
       h("span", {"class":"k", "aria-hidden":"true", text:o.key}),
       h("span", null, h("span", {"class":"b", text:o.button}), chosen ? h("span", {"class":"yours", text:"Your answer"}) : null,
         h("span", {"class":"r", text:o.result}),
-        h("span", {"class":"u", text: o.undo === "hard" ? "Hard to undo" : "Easy to undo"}))));
+        /* the card chip carries the undo class; an option only repeats it when it is a one-way door */
+        o.recommended || o.undo === "hard" ? h("span", {"class":"u", text: o.undo === "hard" ? "Hard to undo" : ""}) : null)));
   });
   side.appendChild(opts);
   if (shotsFor(d).length && (d.options||[]).some(function(o){ return o.shots && o.shots.length; })){
@@ -1005,11 +1015,13 @@ function card(d){
     (d.options||[]).forEach(function(o){ if (o.shots && o.shots.length) seeRow.appendChild(h("button", {type:"button", "aria-pressed":String(v.key === o.key), text:"See " + o.key, on:{click:function(){ v.key = o.key; render(); }}})); });
     if (seeRow.childNodes.length > 1) side.appendChild(seeRow);
   }
-  if (!ro){
-    side.appendChild(h("div", {"class":"alts esc"},
+  if (!ro) side.appendChild(h("div", {"class":"alts esc"},
       h("button", {type:"button", "aria-pressed":String(!!(r && r.kind === "something_else")), text:"Something else…", on:{click:function(){ S.openNote = d.id; save(d, {kind:"something_else", choice_key:null, choice_label:null, was_recommended:false}); }}}),
       h("button", {type:"button", "aria-pressed":String(!!(r && r.kind === "disagree_go")), text:"Disagree but go", on:{click:function(){ S.openNote = d.id; pick(d, recO.key, "disagree_go"); }}}),
       h("button", {type:"button", "aria-pressed":String(!!(r && r.kind === "material")), text:"Show me more first", on:{click:function(){ S.openNote = d.id; save(d, {kind:"material", choice_key:null, choice_label:null, was_recommended:false}); }}})));
+  /* how often, examples, impact, if you wait, still unknown: after the answers, so the answers sit on the first screen */
+  [extra, facts].forEach(function(x){ if (x) side.appendChild(x); });
+  if (!ro){
     var nOpen = noteIsOpen(d);
     side.appendChild(h("button", {type:"button", "class":"notebtn", id:"notebtn-" + d.id, "aria-expanded":String(nOpen), "aria-controls":"notebox-" + d.id,
       text: nOpen ? "Hide note" : "Change it or tell me more",
@@ -1121,7 +1133,8 @@ function render(){
   document.getElementById("counts").textContent = S.loaded ? (open.length + " open · " + closed.length + " decided") : "Loading…";
   var nxt = open.filter(function(d){ return d.default_key && d.default_at && d.door === "two_way" && (!d.gate || d.gate === "none"); })
     .sort(function(a,b){ return a.default_at < b.default_at ? -1 : 1; })[0];
-  document.getElementById("next").textContent = nxt ? (nxt.id + " goes with " + nxt.default_key + " " + tl(nxt, "default_at") + " if no answer") : "";
+  /* the soonest default, unless it is the first card: its own chip says it a few lines below */
+  document.getElementById("next").textContent = nxt && nxt !== open[0] ? (nxt.id + " goes with " + nxt.default_key + " " + shortDue(tl(nxt, "default_at"))) : "";
   var strip = document.getElementById("strip"); strip.textContent = "";
   ds.forEach(function(d){
     var r = unsynced(d);

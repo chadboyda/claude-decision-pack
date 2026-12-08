@@ -707,6 +707,108 @@ class TestPage(unittest.TestCase):
             ctx.close()
 
 
+# Visible words, and those that start inside the first screen (text cut off by a clamp or a closed panel is not counted).
+VISIBLE_WORDS_JS = r"""(vh)=>{
+  const w=t=>t.trim().split(/\s+/).filter(Boolean).length; const out={}; let total=0, first=0;
+  const clips=el=>{const a=[];for(let e=el;e&&e!==document.body;e=e.parentElement){const s=getComputedStyle(e);if(s.overflow!=='visible'||s.overflowY!=='visible')a.push(e.getBoundingClientRect());}return a;};
+  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+  while(walker.nextNode()){
+    const n=walker.currentNode,p=n.parentElement; if(!p||p.closest('script,style,[hidden]'))continue;
+    const d=p.closest('details'); if(d&&!d.open&&!p.closest('summary'))continue;
+    if(getComputedStyle(p).visibility==='hidden')continue;
+    const r=document.createRange();r.selectNodeContents(n);const rects=[...r.getClientRects()].filter(x=>x.width>0&&x.height>0);if(!rects.length)continue;
+    const cb=clips(p); const vis=rects.filter(x=>cb.every(c=>x.top<c.bottom-1&&x.bottom>c.top+1));
+    if(!vis.length)continue; const k=Math.round(w(n.textContent)*vis.length/rects.length); total+=k;
+    const inFirst=vis.filter(x=>x.top+scrollY<vh).length; const kf=Math.round(w(n.textContent)*inFirst/rects.length); first+=kf;
+    if(kf){const key=(p.closest('.row,.compare,.pick,.chead,.opts,.facts,.toprow,.tools,details,.cap,.ctrls,.alts')||{className:'?'}).className.split(' ').slice(0,2).join('.');out[key]=(out[key]||0)+kf;}
+  }
+  return {total, first, parts:out};
+}"""
+
+# An open-calls style pack written to the card-rules word caps (3 why bullets of 14 words or fewer,
+# today/after/risk 20 words or fewer).
+CAPPED_BRIEFS = {
+    "Q-1": {"why_here": "- Nov 28: three fraud orders were blocked on card, then paid by PayPal.\n"
+                        "- Our card error tells buyers to try another way to pay now.\n"
+                        "- You asked for a block, kept off until you saw it first.",
+            "today": "Built and switched off; buyers blocked on card can still pay with PayPal today.",
+            "after": "For a day after a card block, risky buyers cannot pay by PayPal at all.",
+            "risk": "Low: one switch turns it off; if the check itself fails, PayPal still works.",
+            "how_often": "6 of 4,395 PayPal orders in 30 days, all 3 fraud orders included."},
+    "Q-2": {"why_here": "- Nov 20: Noah asked whether we thank partners for each referral.\n"
+                        "- Today only our Slack alert fires; the partner hears nothing at all.",
+            "today": "Built but not merged, held for the freeze; both partner emails are still drafts.",
+            "after": "The partner gets two emails: when their founder submits, and when it goes live.",
+            "risk": "These reach real partners and cannot be unsent; B shows you both emails first.",
+            "how_often": "Not counted yet."},
+    "Q-3": {"why_here": "- The tracing server moved to a new machine after Nov 8.\n"
+                        "- The main site's June to Sept traces were never loaded there.\n"
+                        "- On Nov 30 I asked you: backfill them, or leave them?",
+            "today": "31,423 trace files, about 580 MB, from June to Sept sit only in storage.",
+            "after": "A: they are loaded so those months are searchable. B: they stay in storage.",
+            "risk": "None either way: nothing is deleted, and costs use saved token counts.",
+            "how_often": "One time."},
+}
+
+
+@unittest.skipIf(sync_playwright is None, "playwright not installed")
+class TestWordBudget(unittest.TestCase):
+    """Cards written to the word caps read from the first screen: under 150 words in the first 1440 screen."""
+
+    def test_capped_pack_first_screen_under_150_words(self):
+        tmp = tempfile.mkdtemp(prefix="dp-words-")
+        old = {k: os.environ.get(k) for k in ("DECISION_PACK_HOME", "DP_NO_DAEMON")}
+        os.environ.update(DECISION_PACK_HOME=tmp, DP_NO_DAEMON="1")
+        try:
+            pack = json.loads((FIX / "sample-pack.json").read_text().replace("{FIX}", str(FIX)))
+            for d in pack["decisions"]:
+                d["context"] = CAPPED_BRIEFS[d["id"]]
+                d.pop("context_md", None)
+                self.assertEqual(dp.lint_brief(d["id"], d), [], d["id"])
+            dp.save_pack(pack)
+            html = dp.local_html(pack).read_text()
+            start = html.index("<script>window.DP_LOCAL_PACK=")
+            end = html.index("</script>", start) + len("</script>")
+            seed = html[start:end].replace("window.DP_LOCAL_PACK=", "window.DP_LOCAL_PACK=window.DP_SEED=")
+            live = Path(tmp) / "live.html"
+            live.write_text(html[:start] + seed + FAKE_DAEMON + html[end:])
+            with sync_playwright() as pw:
+                b = pw.chromium.launch()
+                pg = b.new_page(viewport={"width": 1440, "height": 900})
+                pg.goto(live.as_uri())
+                pg.wait_for_selector("article.card.open", timeout=5000)
+                pg.wait_for_timeout(300)
+                got = pg.evaluate(VISIBLE_WORDS_JS, 900)
+                # the recommended answer of the first card is on the first screen too
+                rec = pg.locator("article.card.open").first.locator("button.opt.rec").bounding_box()
+                b.close()
+            print("first-screen words at 1440:", got["first"], "total:", got["total"])
+            self.assertLess(got["first"], 150, got)
+            self.assertLessEqual(got["total"], 1100, got)
+            self.assertLess(rec["y"], 900)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestLintBrief(unittest.TestCase):
+    def test_over_cap_brief_names_the_line_to_cut(self):
+        d = {"context": {"why_here": "- one\n- two\n- three\n- four is extra",
+                         "today": "word " * 21, "after": "fine", "risk": "short"}}
+        errs = dp.lint_brief("Q-9", d)
+        self.assertTrue(any("why has 4 bullets" in e and "four is extra" in e for e in errs), errs)
+        self.assertTrue(any("today is 21 words (max 20)" in e for e in errs), errs)
+        long_bullet = "a b c d e f g h i j k l m n o"
+        errs = dp.lint_brief("Q-9", {"context_md": "WHY\n- " + long_bullet + "\n\nRISK\n" + "x " * 25})
+        self.assertTrue(any("why bullet 1 is 15 words" in e and long_bullet in e for e in errs), errs)
+        self.assertTrue(any("risk is 25 words" in e for e in errs), errs)
+        self.assertEqual(dp.lint_brief("Q-9", {"context": CAPPED_BRIEFS["Q-1"]}), [])
+
+
 class TestMissingContext(unittest.TestCase):
     def test_open_card_without_context_says_so(self):
         if sync_playwright is None:
