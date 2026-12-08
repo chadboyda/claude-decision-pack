@@ -72,7 +72,7 @@ class PackState:
         pack = dp.migrate(json.loads((self.pdir / "pack.json").read_text()))
         meta = dp.public_meta(pack, served=True)
         meta.pop("updated_at", None)  # the time of the read, not of a change
-        ds = {d["id"]: dp.public_decision(d, served=True) for d in dp.decisions(pack) if d.get("id")}
+        ds = {d["id"]: dp.public_decision(d, served=True, pack=pack) for d in dp.decisions(pack) if d.get("id")}
         files = {}
         for _, s in dp.pack_shots(pack):
             if s.get("path"):
@@ -726,7 +726,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._same_site_get():
                 return self._err(403, "forbidden")
             return self._send(200, {"token": self.app.token})
-        m = re.fullmatch(r"p/([^/]+)/(snapshot|events|listening|sessions|route|responses/[^/]+|assets|send|comments)", rest)
+        m = re.fullmatch(r"p/([^/]+)/(snapshot|events|listening|sessions|route|responses/[^/]+|assets|send|comments|heartbeat)", rest)
         if not m:
             return self._err(404, "not found")
         ps = self.app.pack(m.group(1))
@@ -771,6 +771,15 @@ class Handler(BaseHTTPRequestHandler):
             mid = self.app.queue.flush_send(ps.project, text, str(body.get("anchor") or "")[:200], cwd=cwd)
             self.app.changed.set()
             return self._send(200, {"msg_id": mid, "delivery": "routed" if self.app.route(ps.project) else "queued"})
+        if what == "heartbeat" and method == "POST":
+            # Which cards are on screen and which have a note drafted: a default never closes a card he is reading.
+            body = self._json_body(8 * 1024)
+            ids = set(ps.decisions)
+            clean = lambda xs: [x for x in (xs if isinstance(xs, list) else [])[:50] if isinstance(x, str) and x in ids]
+            store.write_json_atomic(store.store_dir(ps.pdir) / "heartbeat.json",
+                                    {"at": dp.iso(dp.now_utc()), "in_view": clean(body.get("in_view")),
+                                     "drafts": clean(body.get("drafts"))})
+            return self._send(200, {"ok": True})
         if what == "comments" and method == "POST":
             body = self._json_body(16 * 1024)
             text, anchor = str(body.get("text") or "").strip(), str(body.get("anchor") or "")[:200]

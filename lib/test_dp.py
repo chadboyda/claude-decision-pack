@@ -60,7 +60,7 @@ def restore(old):
 
 
 def sample():
-    raw = (FIX / "sample-pack.json").read_text().replace("{FIX}", str(FIX))
+    raw = (FIX / "legacy-pack.json").read_text().replace("{FIX}", str(FIX))
     return json.loads(raw)
 
 
@@ -152,7 +152,7 @@ class TestSchemaAndLint(Base):
         self.mutate(f, "2 or 3 options")
 
     def test_button_long(self):
-        self.mutate(lambda p: self.d(p)["options"][0].update(button="Set a date for every card"), "max 18")
+        self.mutate(lambda p: self.d(p)["options"][0].update(button="Set a date for every single card"), "max 24")
 
     def test_no_history_check(self):
         self.mutate(lambda p: self.d(p).pop("history_check"), "history_check")

@@ -114,7 +114,7 @@ Source of truth on disk: `<home>/<project>/pack.json`. The db `decisions/<id>` d
         "order": {"type": "integer"},
         "version": {"type": "integer", "minimum": 1},
         "title": {"type": "string", "maxLength": 60, "description": "A plain question. No PR, ticket or file IDs."},
-        "bluf": {"type": "string", "maxLength": 160, "description": "I recommend A: <one-line why>."},
+        "bluf": {"type": "string", "maxLength": 160, "description": "My pick: '<button words>, because <reason>.' (new face; older cards: 'I recommend A: <why>.')"},
         "options": {"type": "array", "minItems": 2, "maxItems": 3, "items": {"$ref": "#/$defs/option"}},
         "door": {"enum": ["one_way", "two_way"]},
         "gate": {"enum": ["none", "checkout", "pricing", "new_visual", "sign_in", "deploy", "freeze"]},
@@ -229,7 +229,9 @@ One template for every project. All content comes from db. The page source holds
 
 **Done without asking (collapsed).** One line each: what was done, the user's words, the date. Veto only, never re-answer.
 
-**Decision card** (`id="d-Q-2"`, `data-comment-target`, customAnchor `Q-2`). One card fits about one phone screen above the fold: question, pick, picture, buttons.
+**The card face (0.11.0, cards with `who`, `example`, `why_you` or `card_format: 2`).** One reading column, the same at 1440 and 390, in this order: the question; a "What changes" box (`who`, then "For example:" `example`, and on a `why_you: taste` card the before/after picture, 320 px tall at most, tap to enlarge); the answers (each leads with its `result` in large type under its button words, with "My pick" and "Hard to undo" tags on the answer itself); "My pick: " + `bluf`; "If you do nothing: " + `if_nothing` (with a default the page writes "No answer by <default_at_local>: <button>. <result>"); "Something else…", "Show me more first" and the note box; one "More detail" fold, closed, whose summary names what is inside (why it's here, today and after, risk, how often, impact, still unknown, the picture on non-taste cards, Evidence with `details_summary` only); the id, small and grey, in the footer. No chips on the face. A card whose face fails lint (the daemon runs the face checks on every pack.json load and serves `face_errors`) shows only "I'm rewriting this card. No answer needed yet."; a card whose `checked_at` is over 72 hours old shows "This may be out of date. I'm checking it again."; a card with any saved answer shows "You answered on <date>: <answer>. I'm acting on it." with "Change my answer". None of them shows answer buttons. The header reads "N questions, about M minutes", and "Done without asking you (K)" sits folded above the cards. Every 60 s the page posts the cards in view and those with a note drafted to `/api/p/<project>/heartbeat`; `due` holds a default 2 hours while that report is under 10 minutes old. The rules are `skills/decision-pack/references/card-rules.md`. Older cards keep the layout below until they are rewritten.
+
+**Decision card, older cards** (`id="d-Q-2"`, `data-comment-target`, customAnchor `Q-2`). One card fits about one phone screen above the fold: question, pick, picture, buttons.
 1. Top row: id chip, undo chip ("Easy to undo" green / "Hard to undo" amber), deadline chip ("Goes with A Wed 6:00 PM EST" or "Needs your tap"). Once the card has an answer of any kind (a pick, a note alone, a point, "Show me more first") the deadline chip gives way to "Saved", or "Sent to Claude" once it is sent (on the local server, as soon as it saves while a session listens).
 2. Title: the question, 60 characters or fewer, in plain words.
 3. My pick, bold: "I recommend A: <why in one line>."
@@ -440,7 +442,9 @@ Blocks render and seed when any card has:
 - A banned word in a callout note. A callout note over 90 characters.
 - A default on a one-way or gated card. A two-way card with a default but no `default_at_local`.
 - "update:", "was/now" or "Nov 12 update" text in any card field.
-- Two asks in one title ("and", "then" joining two verbs: warning, not block).
+- Two asks in one title ("and", "then" joining two verbs: warning, not block; an error on a new-face card).
+
+On new-face cards (`schema.is_face`) lint also runs the card-face checks in `dp.lint_face` and `dp.lint_pack_face` (card-rules.md, "Fields and checks"): required face fields, jargon (`lib/jargon.json`, `glossary_banned`, `~/.config/decision-pack/jargon.txt`), code tokens and other card ids on the face, the question's shape, a concrete example, `why_you`, process cards, buttons, results, answers that say the same thing, my pick naming its button and reason, `if_nothing`, sentence length, doubtful quotes, `checked_at` over 72 hours and past dates on the face, freeze end, default timing, `details_summary`, answers already given (log or page, any kind), notes never acted on in 24 hours, duplicate cards, more than 10 open cards, and agent-written cards not vetted. These block publish even with `--force`. On an older card they are one warning per card. `decision-pack sweep` runs them on every open pack; the SessionStart hook prints what it finds.
 
 ## 11. Acceptance tests
 

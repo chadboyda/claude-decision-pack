@@ -75,6 +75,39 @@ details.done li{margin:6px 0;font-size:.9rem}
 ul.plain{margin:6px 0 0;padding-left:1.1em}
 #cards{display:grid;gap:24px}
 
+/* the card face (card-rules.md): one reading column at every width */
+article.card.face{display:flex;flex-direction:column;gap:16px;max-width:760px;width:100%;margin:0 auto}
+article.card.face > *{order:0!important}
+article.card.face > .opts,article.card.face > .pick,article.card.face > .what{align-self:stretch;width:100%}
+article.card.face.closed{max-width:none}
+.face .what{display:grid;gap:6px;padding:16px;border-radius:10px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--line)}
+.face .what .lab,.face .mrow .lab{font-size:.74rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.face .who{font-size:1rem;font-weight:500}
+.face .ex{font-size:.94rem}
+.face .ex b{font-weight:600}
+.tshot{display:grid;gap:4px;padding:0;border:0;background:transparent;text-align:left;margin-top:6px}
+.tshot img{display:block;max-height:320px;max-width:100%;width:auto;border-radius:8px;box-shadow:0 0 0 1px var(--img-line)}
+.tshot .cap{font-size:.76rem;color:var(--muted)}
+@media (max-width:600px){.tshot img{max-height:180px}}
+.opts.face .opt{grid-template-columns:minmax(0,1fr);gap:4px}
+.opts.face .opt .b{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:.8rem;font-weight:600;letter-spacing:.01em}
+.opts.face .opt .r{font-size:1.02rem;font-weight:500;color:inherit;margin:0}
+.opts.face .opt.rec .r{color:var(--accent-fg)}
+.opts.face .tag{font-size:.7rem;font-weight:600;padding:1px 6px;border-radius:4px;box-shadow:inset 0 0 0 1px currentColor;opacity:.85}
+.opts.face .tag.hard{color:var(--warn);background:var(--warn-soft);box-shadow:none;opacity:1}
+.face .ifn{font-size:.94rem;color:var(--muted)}
+.face .ifn b,.face .pick b{color:var(--fg);font-weight:600}
+.face .stubline{font-size:.98rem;color:var(--muted)}
+.face.stub .q,.face.answered .q{color:var(--muted)}
+.cfoot{font:500 .72rem var(--mono);color:var(--muted);opacity:.8}
+details.more{border-top:1px solid var(--line);padding-top:8px}
+details.more summary{cursor:pointer;display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;min-height:44px;align-content:center}
+details.more summary .t{font-weight:600}
+details.more summary .s{font-size:.84rem;color:var(--muted)}
+details.more .mrow{display:grid;gap:4px;padding:12px 0;border-top:1px solid var(--line)}
+details.more .mrow:first-of-type{border-top:0}
+details.more .compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+
 /* card */
 article.card{background:var(--surface);border:0;border-radius:14px;box-shadow:var(--shadow);padding:28px;display:grid;gap:20px;align-content:start;min-width:0;scroll-margin-top:72px}
 article.card.hl{outline:2px solid var(--focus);outline-offset:3px}
@@ -904,22 +937,9 @@ function factsBlock(d){
 }
 function plain(t){ return String(t || "").replace(/\*\*|`/g, "").replace(/^#+\s*/gm, "").replace(/\s+/g, " ").trim(); }
 /* What the evidence holds, in one line: its bold labels (or first sentence), PR count and switch name. */
-function evSummary(d){
-  if (d.details_summary) return d.details_summary;
-  var raw = String(d.details_md || ""), parts = [];
-  var labels = []; raw.replace(/\*\*([^*]{2,40}?):?\*\*/g, function(_, x){ labels.push(x.replace(/:$/, "")); });
-  if (labels.length) parts.push(labels.join(", "));
-  else {
-    var t = plain(raw), first = (t.match(/^.{20,}?[.!?](\s|$)/) || [t])[0].trim();
-    parts.push(first.length > 90 ? first.slice(0, 87).replace(/\s+\S*$/, "") + "…" : first);
-  }
-  var prs = {}; raw.replace(/#\d{2,}/g, function(x){ prs[x] = 1; });
-  var n = Object.keys(prs).length;
-  if (n) parts.push(n + (n === 1 ? " PR" : " PRs"));
-  var sw = raw.match(/\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+){2,}\b/);
-  if (sw) parts.push("switch " + sw[0]);
-  return parts.join(" · ");
-}
+/* The Evidence line says what it holds in plain words, from details_summary only: never text cut from details_md,
+   so a raw link or a PR number never shows before he opens it. */
+function evSummary(d){ return d.details_summary || ""; }
 function evidence(d){
   var hc = d.history_check || {};
   var checked = hc.checked ? "Checked " + hc.checked + (tl(hc, "at") ? ", " + tl(hc, "at") : "") + "." : "";
@@ -944,7 +964,124 @@ function noteIsOpen(d){
     ["something_else", "disagree_go", "material", "change"].indexOf(r.kind) >= 0);
 }
 
+/* ---------- the card face (card-rules.md) ----------
+   A new-face card reads top to bottom on any width: the question, what changes and for whom (with one real case),
+   the answers (each says what happens in real life), my pick with its reason, and what happens if he does nothing.
+   Everything else sits under one "More detail" fold. A card whose face breaks the rules, a card nobody re-checked in
+   72 hours, and a card he already answered never show answer buttons. */
+var STALE_MS = 72 * 3600 * 1000;
+function isStale(d){ var t = d.checked_at ? Date.parse(d.checked_at) : NaN; return !isNaN(t) && Date.now() - t > STALE_MS; }
+function defaultsOn(d){ return d.default_key && d.door === "two_way" && (!d.gate || d.gate === "none") && tl(d, "default_at"); }
+function ifNothing(d){
+  if (defaultsOn(d)){ var o = opt(d, d.default_key) || {}; return "No answer by " + tl(d, "default_at") + ": " + (o.button || d.default_key) + ". " + (o.result || ""); }
+  return d.if_nothing || "";
+}
+function answerWords(d, r){
+  var o = r.choice_key ? opt(d, r.choice_key) : null, note = (r.note || "").trim();
+  var base = r.kind === "something_else" ? "Something else" : r.kind === "material" ? "Show me more first" :
+    r.kind === "disagree_go" ? (o ? o.button : "My pick") + ", with a worry" : o ? o.button : "A note";
+  return base + (note ? ": “" + note + "”" : "");
+}
+function stub(el, text){ el.classList.add("stub"); el.appendChild(h("p", {"class":"stubline", text:text})); return el; }
+function cardFoot(d){ return h("p", {"class":"cfoot", text:d.id + (d.version > 1 ? " · version " + d.version : "")}); }
+function tasteShot(d){
+  var s = shotsFor(d, (rec(d) || {}).key).concat(shotsFor(d));
+  var pick = s.filter(function(x){ return x.kind === "pair" || x.role === "pair"; })[0] || s.filter(function(x){ return x.width === 1440; })[0] || s[0];
+  if (!pick) return null;
+  return h("button", {type:"button", "class":"tshot", "aria-label":"Open the picture full screen", on:{click:function(){ openLightbox(pick.src, d.title); }}},
+    h("img", {src:pick.src, alt:"How it looks: " + labelRole(pick.role), loading:"lazy"}), h("span", {"class":"cap", text:"Tap to enlarge"}));
+}
+function moreDetail(d, taste){
+  var c = (d.context && typeof d.context === "object") ? d.context : {}, parts = [], rows = [];
+  function add(label, v, node){ if (node || (v && String(v).trim())){ parts.push(label); rows.push(h("div", {"class":"mrow"}, h("span", {"class":"lab", text:label}), node || h("div", {"class":"md"}, mdBlocks(String(v).split("\n"))))); } }
+  add("Why it's here", c.why_here);
+  if (c.today || c.after) add("Today and after", null, h("div", {"class":"compare"},
+    c.today ? h("div", {"class":"today"}, h("span", {"class":"lab", text:"Today"}), h("div", {"class":"md"}, mdBlocks(String(c.today).split("\n")))) : null,
+    c.after ? h("div", {"class":"after"}, h("span", {"class":"lab", text:"After"}), h("div", {"class":"md"}, mdBlocks(String(c.after).split("\n")))) : null));
+  if (!d.context && d.context_md) add("Background", d.context_md);
+  add("Risk", c.risk); add("How often", c.how_often);
+  var ex = (c.examples || []).filter(function(x){ return x && String(x).trim(); });
+  if (ex.length) add("More cases", null, h("ul", {"class":"md"}, ex.map(function(x){ return h("li", null, inline(x)); })));
+  add("Impact", d.impact); add("Still unknown", d.unknowns);
+  if (!taste){ var pic = pictureBlock(d); if (pic) add("Picture", null, pic); }
+  if (d.details_md) add(d.details_summary ? "Evidence: " + d.details_summary : "Evidence", null, md(d.details_md));
+  if (!rows.length) return null;
+  var open = !!S.evOpen[d.id];
+  var det = h("details", {"class":"more", id:"more-" + d.id}, h("summary", null, h("span", {"class":"t", text:"More detail"}),
+    h("span", {"class":"s", text:parts.join(", ").replace(/^./, function(x){ return x.toUpperCase(); })})), rows);
+  if (open) det.open = true;
+  det.addEventListener("toggle", function(){ S.evOpen[d.id] = det.open; });
+  return det;
+}
+function faceCard(d){
+  var r = unsynced(d), ans = resp(d), v = viewState(d), ro = S.readOnly, recO = rec(d) || {};
+  var el = h("article", {"class":"card face " + (isOpen(d) ? "open" : "closed"), id:"d-" + d.id, "data-comment-target":"", "aria-labelledby":"q-" + d.id});
+  el.appendChild(h("h2", {"class":"q", id:"q-" + d.id, text:d.title}));
+  if (!isOpen(d) && S.changing !== d.id){ decidedCard(d, el); el.appendChild(cardFoot(d)); return el; }
+  if (S.changing !== d.id){
+    var why = isStale(d) ? "This may be out of date. I'm checking it again." : d.face_errors ? "I'm rewriting this card. No answer needed yet." : null;
+    if (why){ stub(el, why); el.appendChild(cardFoot(d)); return el; }
+    if (ans && hasAnswer(ans) && !S.noteOpen[d.id]){
+      el.classList.add("answered");
+      el.appendChild(h("p", {"class":"stubline", text:"You answered on " + (ans.answered_at ? lt(ans.answered_at) : "this page") + ": " + answerWords(d, ans) + ". I'm acting on it."}));
+      if (!ro) el.appendChild(h("button", {type:"button", "class":"changebtn", text:"Change my answer", on:{click:function(){ S.changing = d.id; render(); }}}));
+      el.appendChild(cardFoot(d));
+      return el;
+    }
+  }
+  var taste = d.why_you === "taste";
+  el.appendChild(h("section", {"class":"what", "aria-label":"What changes"},
+    h("span", {"class":"lab", text:"What changes"}), h("p", {"class":"who", text:d.who || ""}),
+    d.example ? h("p", {"class":"ex"}, h("b", {text:"For example: "}), d.example) : null,
+    taste ? tasteShot(d) : null));
+  if (d.status === "needs_material") el.appendChild(h("p", {"class":"stubline", text:"Getting you more first."}));
+  var opts = h("div", {"class":"opts face", role:"group", "aria-label":"Answers"});
+  (d.options||[]).forEach(function(o){
+    var chosen = r && r.choice_key === o.key;
+    opts.appendChild(h("button", {type:"button", "class":"opt" + (o.recommended ? " rec" : ""), "aria-pressed": String(!!chosen), disabled: ro ? true : null,
+      "aria-label": o.button + ". " + o.result + (o.recommended ? ". My pick." : "") + (o.undo === "hard" ? ". Hard to undo." : ""),
+      on:{click:function(){ v.key = o.key; S.changing = null; pick(d, o.key, o.recommended ? "ok_recommended" : "pick"); }}},
+      h("span", {"class":"b"}, o.button, o.recommended ? h("span", {"class":"tag", text:"My pick"}) : null,
+        o.undo === "hard" ? h("span", {"class":"tag hard", text:"Hard to undo"}) : null),
+      h("span", {"class":"r", text:o.result})));
+  });
+  el.appendChild(opts);
+  el.appendChild(h("p", {"class":"pick"}, h("b", {text:"My pick: "}), d.bluf || recO.button || ""));
+  var inn = ifNothing(d);
+  if (inn) el.appendChild(h("p", {"class":"ifn"}, h("b", {text:"If you do nothing: "}), inn));
+  if (!ro){
+    el.appendChild(h("div", {"class":"alts esc"},
+      h("button", {type:"button", "aria-pressed":String(!!(r && r.kind === "something_else")), text:"Something else…", on:{click:function(){ S.openNote = d.id; save(d, {kind:"something_else", choice_key:null, choice_label:null, was_recommended:false}); }}}),
+      h("button", {type:"button", "aria-pressed":String(!!(r && r.kind === "material")), text:"Show me more first", on:{click:function(){ S.openNote = d.id; save(d, {kind:"material", choice_key:null, choice_label:null, was_recommended:false}); }}})));
+    var nOpen = noteIsOpen(d);
+    el.appendChild(h("button", {type:"button", "class":"notebtn", id:"notebtn-" + d.id, "aria-expanded":String(nOpen), "aria-controls":"notebox-" + d.id,
+      text: nOpen ? "Hide note" : "Add a note",
+      on:{click:function(){ S.noteOpen[d.id] = !nOpen; if (!nOpen){ S.openNote = d.id; S.enter = "notebox-" + d.id; } render(); }}}));
+    var nb = noteBox(d);
+    if (!nOpen) nb.hidden = true; else if (S.enter === "notebox-" + d.id) nb.classList.add("in");
+    el.appendChild(nb);
+  }
+  if (S.errors[d.id]) el.appendChild(h("p", {"class":"status err", role:"status", text:S.errors[d.id]}));
+  var more = moreDetail(d, taste);
+  if (more) el.appendChild(more);
+  el.appendChild(cardFoot(d));
+  return el;
+}
+/* Every 60 s: which cards are on screen and which have a note drafted, so a default never closes a card he is reading. */
+function heartbeat(){
+  if (!S.route || !S.route.beat || document.visibilityState !== "visible" || S.readOnly) return;
+  var inView = [], drafts = [], hgt = window.innerHeight || 800;
+  list().filter(isOpen).forEach(function(d){
+    var el = document.getElementById("d-" + d.id);
+    if (el){ var b = el.getBoundingClientRect(); if (b.bottom > 0 && b.top < hgt) inView.push(d.id); }
+    var dr = ls("dp-draft-" + ((S.meta && S.meta.project) || "") + "-" + d.id);
+    if (dr && dr.trim()) drafts.push(d.id);
+  });
+  S.route.beat({in_view:inView, drafts:drafts}).catch(function(){});
+}
+
 function card(d){
+  if (d.face) return faceCard(d);
   var r = unsynced(d), ans = resp(d), v = viewState(d), ro = S.readOnly;
   var el = h("article", {"class":"card " + (isOpen(d) ? "open" : "closed"), id:"d-" + d.id, "data-comment-target":"", "aria-labelledby":"q-" + d.id});
   var recO = rec(d) || {};
@@ -1133,7 +1270,9 @@ function render(){
   document.getElementById("ptitle").textContent = meta.title || "Decisions";
   var open = ds.filter(isOpen), closed = ds.filter(function(d){ return !isOpen(d); });
   if (S.changing){ var ch = ds.filter(function(d){ return d.id === S.changing; })[0]; if (ch && !isOpen(ch)){ closed = closed.filter(function(d){ return d !== ch; }); open = open.concat([ch]); } }
-  document.getElementById("counts").textContent = S.loaded ? (open.length + " open · " + closed.length + " decided") : "Loading…";
+  var asks = open.filter(function(d){ return !(d.face && (d.face_errors || isStale(d))); }).length;
+  document.getElementById("counts").textContent = S.loaded ? (asks + (asks === 1 ? " question" : " questions") +
+    (asks ? ", about " + Math.max(1, Math.ceil(asks / 2)) + (asks > 2 ? " minutes" : " minute") : "")) : "Loading…";
   var nxt = open.filter(function(d){ return d.default_key && d.default_at && d.door === "two_way" && (!d.gate || d.gate === "none"); })
     .sort(function(a,b){ return a.default_at < b.default_at ? -1 : 1; })[0];
   /* the soonest default, unless it is the first card: its own chip says it a few lines below */
@@ -1144,15 +1283,16 @@ function render(){
     var cls = closedNoPick(d) ? "moot" : !isOpen(d) ? "decided" : (r && hasAnswer(r)) ? "saved" : "";
     strip.appendChild(h("a", {href:"#d-" + d.id, "aria-label": d.id + ", " + (cls || "open")}, h("span", {"class":"dot " + cls}), d.id));
   });
-  var takeable = open.filter(function(d){ return d.door === "two_way" && isOpen(d) && !(unsynced(d) && unsynced(d).choice_key); });
+  var takeable = open.filter(function(d){ return d.door === "two_way" && isOpen(d) && !(unsynced(d) && unsynced(d).choice_key) &&
+    !(d.face && (d.face_errors || isStale(d))); });  /* a card that shows no answers is never taken in bulk */
   var ta = document.getElementById("takeall");
   ta.hidden = S.readOnly || !takeable.length;
   ta.textContent = "Take all my picks (" + takeable.length + ")";
   ta.onclick = function(){ openTakeAll(takeable); };
   var dwa = (meta.done_without_asking || []);
   var done = document.getElementById("done"); done.textContent = "";
-  if (dwa.length) done.appendChild(h("details", {"class":"done"}, h("summary", {text:"Done without asking (" + dwa.length + ")"}),
-    h("ul", {"class":"plain"}, dwa.map(function(x){ return h("li", null, x.text + " — your words: “" + x.words + "”, " + tl(x, "date")); }))));
+  if (dwa.length) done.appendChild(h("details", {"class":"done"}, h("summary", {text:"Done without asking you (" + dwa.length + ")"}),
+    h("ul", {"class":"plain"}, dwa.map(function(x){ return h("li", null, x.text + (x.words ? ". Your words" + (tl(x, "date") ? ", " + tl(x, "date") : "") + ": “" + x.words + "”" : "")); }))));
   var main = document.getElementById("cards");
   if (S.loaded || ds.length){
     main.textContent = "";
@@ -1259,6 +1399,7 @@ async function start(){
   try { S.route = await window.claude.use("route"); } catch(e){ S.route = null; }
   loadRoute();
   setInterval(function(){ if (document.visibilityState === "visible") loadRoute(); }, 15000);
+  heartbeat(); setInterval(heartbeat, 60000);
   if (comments){
     try { S.canSend = await comments.canSendToClaude(); } catch(e){ S.canSend = "off"; }
     if (comments.customAnchors){
