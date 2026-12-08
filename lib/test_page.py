@@ -141,7 +141,7 @@ class TestPage(unittest.TestCase):
                     self.assertIn("View only here", pg.inner_text("#banners"))
                     self.assertEqual(pg.locator("article.card.open").count(), 3)
                     bg = pg.evaluate("getComputedStyle(document.body).backgroundColor")
-                    self.assertEqual(bg, "rgb(17, 21, 19)" if scheme == "dark" else "rgb(245, 246, 244)")
+                    self.assertEqual(bg, "rgb(9, 9, 10)" if scheme == "dark" else "rgb(246, 246, 247)")
                     self.assertEqual(pg._errors, [])
                 finally:
                     ctx.close()
@@ -198,6 +198,15 @@ class TestPage(unittest.TestCase):
             self.assertEqual(writes[-1][0], "responses/Q-1")
             self.assertEqual(writes[-1][1]["regions"][0]["callout_n"], 3)
             self.assertEqual(writes[-1][1]["regions"][0]["anchor"], "Q-1:option-A-1440#c3")
+            rm = pg.locator("#d-Q-1 .rchip button").first  # icon only: the label is its whole name
+            self.assertTrue((rm.get_attribute("aria-label") or "").startswith("Remove Callout 3"))
+            self.assertEqual(rm.inner_text().strip(), "")
+            self.assertGreaterEqual(min(rm.bounding_box()["width"], rm.bounding_box()["height"]), 40)
+            rm.click()
+            pg.wait_for_function("!document.querySelector('#d-Q-1 .rchip')", timeout=3000)
+            self.assertEqual(pg.evaluate("window.DP_WRITES")[-1][1]["regions"], [])
+            pg.locator("#d-Q-1 .frame .hot[aria-label^='Callout 3:']").click()
+            pg.wait_for_selector("#d-Q-1 .rchip", timeout=3000)
             pg.locator("#d-Q-1 button.opt").nth(1).click()
             pg.wait_for_timeout(200)
             last = pg.evaluate("window.DP_WRITES")[-1][1]
@@ -569,7 +578,9 @@ class TestPage(unittest.TestCase):
         ctx, pg = self.page(self.live, 1440)
         try:
             ev = pg.locator("#d-Q-3 .ev")
-            self.assertEqual(ev.locator(".evbtn").get_attribute("aria-expanded"), "true")  # short body: open on desktop
+            self.assertEqual(ev.locator(".evbtn").get_attribute("aria-expanded"), "false")  # closed until asked, desktop too
+            ev.locator(".evbtn").click()
+            self.assertEqual(pg.locator("#d-Q-3 .evbtn").get_attribute("aria-expanded"), "true")
             self.assertEqual(ev.locator(".evbody strong").first.inner_text(), "Switches:")
             self.assertNotIn("**", ev.inner_text())
         finally:
@@ -652,6 +663,34 @@ class TestPage(unittest.TestCase):
                 pg.wait_for_timeout(100)
                 self.assertEqual(pg.locator("#d-Q-2 .why .more").get_attribute("aria-expanded"), "true")
                 self.assertEqual(pg.evaluate("document.activeElement.id"), "more-Q-2-why")
+        finally:
+            ctx.close()
+
+    def test_desktop_why_and_risk_clamped_with_more(self):
+        """1440: why and risk are cut to two lines too, each with its own More (the word budget)."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            for kind in ("why", "risk"):
+                row = pg.locator(f"#d-Q-1 .ctx .k-{kind}").first
+                self.assertEqual(row.locator(".val").evaluate("e => getComputedStyle(e).webkitLineClamp"), "2", kind)
+                self.assertEqual(row.locator(".more").count(), 1, kind)
+        finally:
+            ctx.close()
+        # a long why (set in the page) shows More after a resize; More opens to Less and back
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("document.querySelector('#val-Q-1-why').textContent = 'word '.repeat(200)")
+            pg.set_viewport_size({"width": 1300, "height": 900})
+            more = pg.locator("#more-Q-1-why")
+            more.wait_for(state="visible", timeout=3000)
+            self.assertLessEqual(pg.locator("#val-Q-1-why").bounding_box()["height"], 2 * 1.6 * 16 + 4)
+            more.click()
+            more = pg.locator("#more-Q-1-why")
+            self.assertEqual(more.get_attribute("aria-expanded"), "true")
+            self.assertEqual(more.inner_text(), "Less")
+            self.assertTrue(more.is_visible())
+            more.click()
+            self.assertEqual(pg.locator("#more-Q-1-why").get_attribute("aria-expanded"), "false")
         finally:
             ctx.close()
 
