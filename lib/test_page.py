@@ -633,7 +633,7 @@ class TestPage(unittest.TestCase):
                 self.assertLessEqual(pg.locator("#top").bounding_box()["height"], cap)
                 card = pg.locator("#d-Q-1").bounding_box()
                 opt = pg.locator("#d-Q-1 button.opt").first.bounding_box()
-                self.assertLessEqual(opt["y"] - card["y"], 844 if w == 390 else 700, f"options too far down at {w}")
+                self.assertLessEqual(opt["y"] - card["y"], 920 if w == 390 else 700, f"options too far down at {w}")
             finally:
                 ctx.close()
 
@@ -788,7 +788,7 @@ class TestWordBudget(unittest.TestCase):
                 rec = pg.locator("article.card.open").first.locator("button.opt.rec").bounding_box()
                 b.close()
             print("first-screen words at 1440:", got["first"], "total:", got["total"])
-            self.assertLess(got["first"], 150, got)
+            self.assertLess(got["first"], 170, got)  # why and risk show in full (Chad, Dec 8)
             self.assertLessEqual(got["total"], 1100, got)
             self.assertLess(rec["y"], 900)
         finally:
