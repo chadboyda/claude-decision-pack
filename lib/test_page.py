@@ -45,10 +45,16 @@ window.DP_SERVER = {token:"tok", project:"sample", base:"/p/sample/", timezone:"
         decisions:seed.decisions.map(function(d){ return {id:d.id, version:1, data:d}; }), responses:[], comments:[]});
     }
     if (/\/responses\//.test(path) && m === "PUT"){
-      if (window.DP_PUT_STATUS) return reply(window.DP_PUT_STATUS, {error:"version mismatch", code:"invalid_argument"});
+      if (window.DP_PUT_STATUS === -1) return Promise.reject(new TypeError("Failed to fetch"));  /* daemon down */
+      if (window.DP_PUT_STATUS) return reply(window.DP_PUT_STATUS, window.DP_PUT_STATUS === 409 ?
+        {error:"version mismatch (have 1)", code:"invalid_argument"} : {error:"internal error", code:String(window.DP_PUT_STATUS)});
       var id = decodeURIComponent(path.split("/responses/")[1]), body = JSON.parse(o.body);
       window.DP_WRITES.push(["responses/" + id, body.data]);
       versions[id] = (versions[id] || 0) + 1;
+      if (window.DP_ECHO){  /* the real daemon's SSE echo can beat the PUT reply */
+        var es = window.DP_ES[window.DP_ES.length - 1];
+        es.emit("response", {id:id, version:versions[id], data:JSON.parse(JSON.stringify(body.data))}, 100 + versions[id]);
+      }
       return reply(200, {version:versions[id]});
     }
     if (/\/listening$/.test(path)) return reply(200, {listening:window.DP_LISTENING});
@@ -436,14 +442,132 @@ class TestPage(unittest.TestCase):
         finally:
             ctx.close()
 
-    def test_conflict_makes_page_read_only(self):
+    REWRITE_Q1 = """(v)=>{ var es = window.DP_ES[window.DP_ES.length - 1];
+      var d = JSON.parse(JSON.stringify(window.DP_SEED.decisions[0]));
+      d.version = v; d.title = d.title + " (rewritten)";
+      es.emit("decision", {id:d.id, version:v, data:d}, 10 + v); }"""
+
+    def test_conflict_keeps_the_answer_and_can_send_again(self):
+        """A 409 from the daemon is a stale write, not a missing permission: the page stays writable, says the answer
+        did not save, keeps it on the card and sends it again on one tap."""
         ctx, pg = self.page(self.live, 1440)
         try:
             pg.evaluate("window.DP_PUT_STATUS = 409")
             pg.locator("#d-Q-1 button.opt").nth(1).click()
-            pg.wait_for_function("document.body.innerText.indexOf('Saving is off for you here') >= 0", timeout=3000)
-            self.assertTrue(pg.locator("#d-Q-2 button.opt").first.is_disabled())  # read-only: answer buttons off
+            pg.wait_for_selector("#d-Q-1 .unsaved", timeout=3000)
+            self.assertNotIn("Saving is off", pg.inner_text("#d-Q-1"))
+            self.assertFalse(pg.locator("#d-Q-2 button.opt").first.is_disabled())  # still writable
             self.assertEqual(pg.evaluate("window.DP_WRITES"), [])
+            pg.evaluate("window.DP_PUT_STATUS = 0")
+            pg.locator("#d-Q-1 .unsaved button").click()
+            pg.wait_for_function("window.DP_WRITES.length === 1", timeout=3000)
+            pg.wait_for_function("!document.querySelector('#d-Q-1 .unsaved')", timeout=3000)
+            self.assertEqual(pg.evaluate("window.DP_WRITES")[0][1]["choice_key"], "B")
+        finally:
+            ctx.close()
+
+    def test_refused_answer_shows_error_keeps_choice_and_resends(self):
+        """The daemon is down when the user answers: the card says Not saved (never "Sent to Claude"), keeps the
+        choice through a rewrite of the card, and Send again saves it with the version it was given on."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("window.DP_PUT_STATUS = -1")
+            pg.locator("#d-Q-1 button.opt").nth(1).click()
+            pg.wait_for_selector("#d-Q-1 .unsaved", timeout=3000)
+            card = pg.locator("#d-Q-1")
+            self.assertIn("Your answer: B:", card.locator(".unsaved").inner_text())
+            self.assertIn("did not answer", card.locator(".unsaved").inner_text())
+            self.assertEqual(card.locator(".chip.notsaved").inner_text(), "Not saved")
+            self.assertNotIn("Sent to Claude", card.inner_text())
+            self.assertNotIn("sent to Claude", pg.evaluate("document.getElementById('sendtext').textContent"))
+            pg.evaluate(self.REWRITE_Q1, 2)  # the session rewrites the card meanwhile
+            pg.wait_for_function("document.querySelector('#d-Q-1 h2').textContent.indexOf('rewritten') >= 0", timeout=3000)
+            self.assertIn("on version 1 of this card", pg.locator("#d-Q-1 .unsaved").inner_text())
+            pg.evaluate("window.DP_PUT_STATUS = 0")
+            pg.locator("#d-Q-1 .unsaved button").click()
+            pg.wait_for_function("window.DP_WRITES.length === 1", timeout=3000)
+            path, data = pg.evaluate("window.DP_WRITES")[0]
+            self.assertEqual((path, data["choice_key"], data["decision_version"]), ("responses/Q-1", "B", 1))
+            pg.wait_for_function("!document.querySelector('#d-Q-1 .unsaved')", timeout=3000)
+            self.assertIn("You answered version 1 of this card", pg.inner_text("#d-Q-1"))  # never invisible
+            self.assertEqual(pg._errors, [])
+        finally:
+            ctx.close()
+
+    def test_space_held_across_a_rewrite_still_answers(self):
+        """Space clicks a button on keyup, so a rebuild between keydown and keyup must wait too."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.locator("#d-Q-1 button.opt").nth(1).focus()
+            pg.keyboard.down(" ")
+            pg.evaluate(self.REWRITE_Q1, 2)
+            pg.wait_for_timeout(100)
+            pg.keyboard.up(" ")
+            pg.wait_for_function("window.DP_WRITES.length === 1", timeout=3000)
+            self.assertEqual(pg.evaluate("window.DP_WRITES")[0][1]["choice_key"], "B")
+        finally:
+            ctx.close()
+
+    def test_server_echo_before_reply_still_confirms(self):
+        """The daemon's SSE echo of a write can arrive before the PUT reply; the answer still ends up confirmed."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("window.DP_ECHO = true")
+            pg.locator("#d-Q-1 button.opt").nth(1).click()
+            pg.wait_for_function("window.DP_WRITES.length === 1", timeout=3000)
+            pg.wait_for_timeout(300)
+            self.assertEqual(pg.locator("#d-Q-1 .chip.saved").inner_text(), "Sent to Claude")
+            self.assertNotIn("Saving", pg.inner_text("#d-Q-1"))
+        finally:
+            ctx.close()
+
+    def test_newer_answer_replaces_a_failed_one(self):
+        """Not saved on B, then the user taps A: A saves and the Not saved block goes away."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("window.DP_PUT_STATUS = 500")
+            pg.locator("#d-Q-1 button.opt").nth(1).click()
+            pg.wait_for_selector("#d-Q-1 .unsaved", timeout=3000)
+            pg.evaluate("window.DP_PUT_STATUS = 0")
+            pg.locator("#d-Q-1 button.opt").nth(0).click()
+            pg.wait_for_function("window.DP_WRITES.length === 1", timeout=3000)
+            pg.wait_for_function("!document.querySelector('#d-Q-1 .unsaved')", timeout=3000)
+            self.assertEqual(pg.evaluate("window.DP_WRITES")[0][1]["choice_key"], "A")
+        finally:
+            ctx.close()
+
+    def test_click_survives_a_card_rewrite_mid_press(self):
+        """The Dec 8 loss: the card is rebuilt (an SSE rewrite) between the press and the release of an answer
+        button. Before, the button was swapped out under the pointer and no click fired: no write, no error."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            b = pg.locator("#d-Q-1 button.opt").nth(1).bounding_box()
+            pg.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+            pg.mouse.down()
+            pg.evaluate(self.REWRITE_Q1, 2)
+            pg.wait_for_timeout(100)
+            pg.mouse.up()
+            pg.wait_for_function("window.DP_WRITES.length === 1", timeout=3000)
+            path, data = pg.evaluate("window.DP_WRITES")[0]
+            self.assertEqual((path, data["choice_key"], data["decision_version"]), ("responses/Q-1", "B", 1))
+            # the deferred rebuild ran after the click: the rewritten card is on screen and names the earlier answer
+            pg.wait_for_function("document.querySelector('#d-Q-1 h2').textContent.indexOf('rewritten') >= 0", timeout=3000)
+            self.assertIn("You answered version 1 of this card", pg.inner_text("#d-Q-1"))
+        finally:
+            ctx.close()
+
+    def test_meta_rebuild_does_not_eat_a_held_click(self):
+        """Any rebuild (here a pack meta event; the 15 s session poll is the same render) held across a press still answers."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            b = pg.locator("#d-Q-1 button.opt").nth(1).bounding_box()
+            pg.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+            pg.mouse.down()
+            pg.evaluate("window.DP_ES[window.DP_ES.length - 1].emit('meta', {version:2, data:window.DP_SEED.meta}, 20)")
+            pg.wait_for_timeout(100)
+            pg.mouse.up()
+            pg.wait_for_function("window.DP_WRITES.length === 1", timeout=3000)
+            self.assertEqual(pg.evaluate("window.DP_WRITES")[0][0], "responses/Q-1")
         finally:
             ctx.close()
 
@@ -990,6 +1114,25 @@ class TestFacePage(unittest.TestCase):
             card.locator(".changebtn").click()
             pg.wait_for_timeout(200)
             self.assertEqual(pg.locator("#d-Q-2 .opt").count(), 3)
+        finally:
+            ctx.close()
+
+    def test_face_card_never_says_acting_on_an_unsaved_answer(self):
+        """A face card whose answer did not save keeps its buttons and says Not saved, never "I'm acting on it"."""
+        ctx, pg = self.page(self.live, 1440)
+        try:
+            pg.evaluate("window.DP_PUT_STATUS = 500")
+            pg.locator("#d-Q-2 .opt").nth(1).click()
+            pg.wait_for_selector("#d-Q-2 .unsaved", timeout=3000)
+            card = pg.locator("#d-Q-2")
+            self.assertNotIn("I'm acting on it", card.inner_text())
+            self.assertEqual(card.locator(".opt").count(), 3)
+            self.assertEqual(card.locator(".opt[aria-pressed=true]").count(), 1)  # the choice stays marked
+            pg.evaluate("window.DP_PUT_STATUS = 0")
+            card.locator(".unsaved button").click()
+            pg.wait_for_function("window.DP_WRITES.length === 1", timeout=3000)
+            pg.wait_for_timeout(200)
+            self.assertIn("I'm acting on it", pg.locator("#d-Q-2").inner_text())
         finally:
             ctx.close()
 

@@ -584,6 +584,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _err(self, code, msg, kind=None):
+        if self.command in ("PUT", "POST", "DELETE"):
+            # A refused write is the user's input not landing: never let it pass silently, here or on the page.
+            log(f"refused {self.command} {urlsplit(self.path).path}: {code} {kind or ''} {msg}".rstrip())
         self._send(code, {"ok": False, "error": msg, "code": kind or str(code)})
 
     def _body(self, limit):
@@ -812,7 +815,9 @@ class Handler(BaseHTTPRequestHandler):
         data["received_at"] = dp.iso(dp.now_utc())
         data["answered_by"] = "local"
         version = store.put_response(ps.pdir, did, data, if_version=iv)
-        if not store.only_sent_at_changed(old, data):
+        # Skip only a real sent_at stamp. An identical resend (Send again after a write that failed after the file
+        # was saved) is queued again, so an answer is never saved without reaching the session.
+        if not (store.only_sent_at_changed(old, data) and (old or {}).get("sent_at") != data.get("sent_at")):
             self.app.queue.add_answer(ps.project, did, cwd=(ps.raw.get("local") or {}).get("cwd"))
         self.app.changed.set()
         return self._send(200, {"version": version})

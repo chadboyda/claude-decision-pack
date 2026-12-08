@@ -29,16 +29,21 @@
   function req(method, path, body, ctype, retried){
     var h = {"X-DP":"1", "X-DP-Token":token};
     if (ctype) h["Content-Type"] = ctype;
-    return fetch(path, {method:method, headers:h, body:body, credentials:"same-origin", cache:"no-store"}).then(function(r){
+    return fetch(path, {method:method, headers:h, body:body, credentials:"same-origin", cache:"no-store"}).catch(function(){
+      /* the daemon is down or restarting: say so, never a bare "Failed to fetch" */
+      throw Object.assign(new Error("the decision server did not answer"), {code:"unavailable", status:0});
+    }).then(function(r){
       if (r.status === 403 && !retried){
         return fetch("/api/token", {credentials:"same-origin", cache:"no-store"}).then(function(t){ return t.json(); })
+          .catch(function(){ throw Object.assign(new Error("the decision server did not answer"), {code:"unavailable", status:0}); })
           .then(function(j){ if (j && j.token) token = j.token; return req(method, path, body, ctype, true); });
       }
       return r.text().then(function(txt){
         var j = {}; try { j = txt ? JSON.parse(txt) : {}; } catch(e){}
         if (!r.ok){
           var err = new Error(j.error || ("HTTP " + r.status));
-          err.code = r.status === 409 ? "invalid_argument" : (j.code || String(r.status));
+          /* 409 is a stale if_version here, not a missing permission: the page keeps the answer and can send it again */
+          err.code = r.status === 409 ? "conflict" : (j.code || String(r.status));
           err.status = r.status;
           throw err;
         }
