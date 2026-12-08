@@ -584,6 +584,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _err(self, code, msg, kind=None):
+        if self.command in ("PUT", "POST", "DELETE"):
+            # A refused write is the user's input not landing: never let it pass silently, here or on the page.
+            log(f"refused {self.command} {urlsplit(self.path).path}: {code} {kind or ''} {msg}".rstrip())
         self._send(code, {"ok": False, "error": msg, "code": kind or str(code)})
 
     def _body(self, limit):

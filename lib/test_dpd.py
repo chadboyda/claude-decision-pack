@@ -4,6 +4,7 @@ processes on a free port and stop them.
 
 python3 -m pytest -q lib/test_dpd.py   (from the plugin root)
 """
+import contextlib
 import http.client
 import io
 import json
@@ -234,6 +235,39 @@ class TestFlow(DaemonCase):
         time.sleep(store.ANSWER_DEBOUNCE + 0.1)
         self.assertLessEqual(self.app.queue.pending()[0]["not_before"], time.time())
         c.close()
+
+    def test_answer_to_an_older_card_version_is_saved_and_delivered(self):
+        """The card was rewritten (version 2) while the user answered version 1: the answer is kept with its version,
+        logged as a response event and queued for the session, never refused or dropped."""
+        pk = dp.load_pack("sample")
+        d = dp.find(pk, "Q-1")
+        d["version"], d["title"] = 2, d["title"] + " (rewritten)"
+        dp.save_pack(pk)
+        self.app.refresh_packs(force=True)
+        st, j = self.answer("Q-1", "A")
+        self.assertEqual(st, 200)
+        saved = store.read_response(dp.pack_dir("sample"), "Q-1")
+        self.assertEqual((saved["version"], saved["data"]["decision_version"], saved["data"]["choice_key"]), (1, 1, "A"))
+        self.assertIn("Q-1", [e["id"] for e in store.read_events(dp.pack_dir("sample")) if e["type"] == "response"])
+        self.assertEqual([m["payload"]["ids"] for m in self.app.queue.pending()], [["Q-1"]])
+
+    def test_answer_to_a_closed_card_is_saved_and_delivered(self):
+        """A card closed or hidden while the page still showed it: the answer still lands and reaches the session."""
+        pk = dp.load_pack("sample")
+        dp.find(pk, "Q-2")["status"] = "moot"
+        dp.save_pack(pk)
+        self.app.refresh_packs(force=True)
+        self.assertEqual(self.answer("Q-2", "A")[0], 200)
+        self.assertEqual(store.read_response(dp.pack_dir("sample"), "Q-2")["data"]["choice_key"], "A")
+        self.assertEqual([m["payload"]["ids"] for m in self.app.queue.pending()], [["Q-2"]])
+
+    def test_refused_answer_is_logged(self):
+        """A write the daemon refuses goes to daemon.log with its reason, so a lost answer is never invisible."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            st, j = self.answer("Q-9", "A")
+        self.assertEqual((st, j["code"]), (404, "unknown_id"))
+        self.assertIn("refused PUT /api/p/sample/responses/Q-9: 404 unknown_id", out.getvalue())
 
     def test_sent_at_only_does_not_queue(self):
         self.answer()

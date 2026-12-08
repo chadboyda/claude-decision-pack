@@ -270,6 +270,11 @@ article.card.closed .q{font-size:.98rem;font-weight:500;color:var(--muted)}
 .changebtn:hover{background:var(--raised);border-color:var(--line2)}
 .status{font-size:.84rem;color:var(--ok);font-variant-numeric:tabular-nums}
 .status.err{color:var(--bad)}
+.unsaved{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:10px 0;padding:10px 12px;border:1px solid var(--bad);border-radius:10px;background:var(--bad-soft);color:var(--bad);font-size:.9rem}
+.unsaved p{margin:0;flex:1 1 260px}
+.chip.notsaved{color:var(--bad)}
+.chip.notsaved::before{--c:var(--bad)}
+.stubline.older{color:var(--muted)}
 h2.sect{font-size:.82rem;font-weight:600;color:var(--muted);margin:24px 0 10px}
 #loglist{display:grid;gap:0;border-radius:12px}
 #loglist article.card.closed{border-radius:0;box-shadow:none;border-top:1px solid var(--line)}
@@ -395,7 +400,10 @@ h2.sect{font-size:.82rem;font-weight:600;color:var(--muted);margin:24px 0 10px}
 var TIMEOUT = window.DP_TIMEOUT_MS || 10000;
 var S = {meta:null, decisions:{}, responses:{}, loaded:false, readOnly:true, db:null, user:null, uid:null,
   comments:null, canSend:"off", ca:null, assets:null, view:{}, pointing:null, drag:null, saving:{}, threads:[],
-  sendAnchor:null, sentNote:null, errors:{}, noteOpen:{}, evOpen:{}, whyOpen:{}, enter:null};
+  sendAnchor:null, sentNote:null, errors:{}, noteOpen:{}, evOpen:{}, whyOpen:{}, enter:null,
+  /* failed: the answer the server refused (or never got), kept so it shows and can be sent again;
+     inflight: answers the server has not confirmed yet. Only a confirmed answer says "Sent to Claude". */
+  failed:{}, inflight:{}, hold:false, renderWanted:false};
 
 function h(tag, attrs){
   var el = document.createElement(tag);
@@ -442,7 +450,9 @@ function isOpen(d){ return d.status === "open" || d.status === "needs_material";
 function closedNoPick(d){ return d.status === "moot" || d.status === "dropped"; }
 function resp(d){ var r = S.responses[d.id]; return r && (r.decision_version||1) === (d.version||1) ? r : null; }
 function unsynced(d){ var r = resp(d); return r && r.answered_at && (!d.synced_answer_at || r.answered_at > d.synced_answer_at) ? r : null; }
-function unsent(){ return list().filter(function(d){ var r = unsynced(d); return r && !r.sent_at && hasAnswer(r); }); }
+function unsent(){ return list().filter(function(d){ var r = unsynced(d); return r && !r.sent_at && hasAnswer(r) && !S.failed[d.id] && !S.inflight[d.id]; }); }
+/* An answer saved for an earlier version of a card that has since changed: kept and delivered, and named on the card. */
+function olderAnswer(d){ var r = S.responses[d.id]; return r && (r.decision_version||1) < (d.version||1) && hasAnswer(r) && !S.failed[d.id] ? r : null; }
 function hasAnswer(r){ return !!(r.choice_key || (r.note && r.note.trim()) || (r.regions||[]).length || (r.asset_ids||[]).length || r.kind === "material" || r.kind === "yes_that_stands"); }
 function shotsFor(d, key){
   var o = key ? opt(d, key) : null;
@@ -465,17 +475,52 @@ function save(d, patch){
   var doc = Object.assign(baseResp(d), patch);
   var now = new Date().toISOString();
   doc.answered_at = now; doc.answered_at_local = lt(now); doc.sent_at = null; doc.answered_by = S.uid;
-  S.responses[d.id] = doc;
-  var prev = S.saving[d.id] || Promise.resolve();
-  S.saving[d.id] = prev.then(function(){
-    return S.db.doc("responses/" + d.id).set(doc).then(function(){ delete S.errors[d.id]; loadRoute(); }, function(e){
-      S.errors[d.id] = (e && e.code === "invalid_argument") ? "Saving is off for you here. Answer in chat." : "Not saved. Try again.";
-      if (e && e.code === "invalid_argument") S.readOnly = true;
+  return put(d.id, doc);
+}
+/* Write one answer. It keeps the version of the card it was given on (decision_version), even if the card changed
+   since: the daemon saves and delivers it either way. A refusal is never silent: the answer stays on the card as
+   "Not saved", with the reason and a Send again button, until a write of it (or a newer answer) goes through. */
+function put(id, doc){
+  S.responses[id] = doc;
+  delete S.failed[id];
+  S.inflight[id] = true;
+  var prev = S.saving[id] || Promise.resolve();
+  S.saving[id] = prev.then(function(){
+    return S.db.doc("responses/" + id).set(doc).then(function(){
+      if (S.responses[id] === doc) delete S.inflight[id];
+      delete S.errors[id];
+      loadRoute();
+      render();
+    }, function(e){
+      if (S.responses[id] !== doc) return;  /* a newer answer replaced this one; its own write decides */
+      delete S.inflight[id];
+      var ro = e && e.code === "invalid_argument";
+      S.failed[id] = {doc:doc, msg: ro ? "Saving is off for you here. Answer in chat." :
+        "Not saved" + (e && e.message ? " (" + String(e.message).slice(0, 120) + ")" : "") + ". Your answer is kept here: send it again."};
+      if (ro) S.readOnly = true;
       render();
     });
   });
   render();
-  return S.saving[d.id];
+  return S.saving[id];
+}
+function resend(id){ var f = S.failed[id]; if (f && !S.readOnly && S.db) put(id, f.doc); }
+/* Shown on any card, in any state (open, rewriting, closed), while its answer is not saved. */
+function failBlock(d){
+  var f = S.failed[d.id];
+  if (!f) return null;
+  var r = f.doc, o = r.choice_key ? opt(d, r.choice_key) : null;
+  var what = o ? r.choice_key + ": " + o.button : answerWords(d, r);
+  var ver = (r.decision_version||1) !== (d.version||1) ? " (on version " + (r.decision_version||1) + " of this card)" : "";
+  return h("div", {"class":"unsaved", role:"alert"},
+    h("p", null, h("b", {text:"Your answer: " + what + ver + ". "}), f.msg),
+    S.readOnly ? null : h("button", {type:"button", "class":"changebtn", text:"Send again", on:{click:function(){ resend(d.id); }}}));
+}
+function olderLine(d){
+  var r = olderAnswer(d);
+  if (!r || resp(d)) return null;
+  return h("p", {"class":"stubline older", text:"You answered version " + (r.decision_version||1) + " of this card" +
+    (r.answered_at ? " on " + lt(r.answered_at) : "") + ": " + answerWords(d, r) + ". Claude has it. The card changed since, so tap again if it still stands."});
 }
 function pick(d, key, kind){
   var o = opt(d, key);
@@ -820,7 +865,9 @@ function deadlineChip(d){
    On the local server the daemon has the answer the moment it is saved and queues it for the session, so it reads as sent;
    the send bar still says when no session is listening yet. */
 function answerChip(d, r){
+  if (S.failed[d.id]) return h("span", {"class":"chip notsaved", text:"Not saved"});
   if (!r || !hasAnswer(r)) return null;
+  if (S.inflight[d.id]) return h("span", {"class":"chip saved", text:"Saving…"});
   var sent = r.sent_at || window.DP_SERVER || (d.synced_answer_at && r.answered_at <= d.synced_answer_at);
   return h("span", {"class":"chip saved", text: sent ? "Sent to Claude" : "Saved"});
 }
@@ -979,7 +1026,7 @@ function ifNothing(d){
 function answerWords(d, r){
   var o = r.choice_key ? opt(d, r.choice_key) : null, note = (r.note || "").trim();
   var base = r.kind === "something_else" ? "Something else" : r.kind === "material" ? "Show me more first" :
-    r.kind === "disagree_go" ? (o ? o.button : "My pick") + ", with a worry" : o ? o.button : "A note";
+    r.kind === "disagree_go" ? (o ? o.button : "My pick") + ", with a worry" : o ? o.button : r.choice_label || r.choice_key || "A note";
   return base + (note ? ": “" + note + "”" : "");
 }
 function stub(el, text){ el.classList.add("stub"); el.appendChild(h("p", {"class":"stubline", text:text})); return el; }
@@ -1021,7 +1068,7 @@ function faceCard(d){
   if (S.changing !== d.id){
     var why = isStale(d) ? "This may be out of date. I'm checking it again." : d.face_errors ? "I'm rewriting this card. No answer needed yet." : null;
     if (why){ stub(el, why); el.appendChild(cardFoot(d)); return el; }
-    if (ans && hasAnswer(ans) && !S.noteOpen[d.id]){
+    if (ans && hasAnswer(ans) && !S.noteOpen[d.id] && !S.failed[d.id]){
       el.classList.add("answered");
       el.appendChild(h("p", {"class":"stubline", text:"You answered on " + (ans.answered_at ? lt(ans.answered_at) : "this page") + ": " + answerWords(d, ans) + ". I'm acting on it."}));
       if (!ro) el.appendChild(h("button", {type:"button", "class":"changebtn", text:"Change my answer", on:{click:function(){ S.changing = d.id; render(); }}}));
@@ -1080,7 +1127,13 @@ function heartbeat(){
   S.route.beat({in_view:inView, drafts:drafts}).catch(function(){});
 }
 
+/* Every card, whatever its state, says when its answer did not save, and names an answer to an earlier version. */
 function card(d){
+  var el = cardBody(d), q = el.querySelector("h2.q"), at = q && q.parentNode === el ? q.nextSibling : (el.querySelector(".chead") || {}).nextSibling;
+  [failBlock(d), olderLine(d)].forEach(function(x){ if (x) el.insertBefore(x, at || null); });
+  return el;
+}
+function cardBody(d){
   if (d.face) return faceCard(d);
   var r = unsynced(d), ans = resp(d), v = viewState(d), ro = S.readOnly;
   var el = h("article", {"class":"card " + (isOpen(d) ? "open" : "closed"), id:"d-" + d.id, "data-comment-target":"", "aria-labelledby":"q-" + d.id});
@@ -1217,10 +1270,12 @@ function noteBox(d){
 /* Drops the image from the saved answer (a re-save), then keeps focus in the note box. */
 function removeImage(d, id){
   var rr = baseResp(d);
-  var done = save(d, {asset_ids:rr.asset_ids.filter(function(x){ return x !== id; })});
-  var next = document.querySelector("#notebox-" + CSS.escape(d.id) + " .rmimg") || document.getElementById("note-" + d.id);
-  if (next) next.focus();
-  return done;
+  /* focus moves once the card is rebuilt (the rebuild waits while the key or pointer is still down) */
+  S.focusNext = function(){
+    var next = document.querySelector("#notebox-" + CSS.escape(d.id) + " .rmimg") || document.getElementById("note-" + d.id);
+    if (next) next.focus();
+  };
+  return save(d, {asset_ids:rr.asset_ids.filter(function(x){ return x !== id; })});
 }
 function upload(d, f){
   if (!S.assets || !f) return;
@@ -1261,7 +1316,34 @@ window.addEventListener("resize", function(){
 });
 
 /* ---------- page ---------- */
+/* render() rebuilds every card. A rebuild between the press and the release of a button (an SSE card rewrite, the
+   15 s session poll) swaps the button out from under the pointer, and the browser then fires no click at all: the
+   answer is lost with nothing on screen. So while a button is held, a rebuild waits; it runs right after the click. */
 function render(){
+  if (S.hold){ S.renderWanted = true; return; }
+  renderNow();
+}
+function holdOn(e){
+  var t = e.target;
+  if (!t || !t.closest || !t.closest("button, a, summary, label, input, select")) return;
+  S.hold = true;
+  clearTimeout(S.holdTimer);
+  S.holdTimer = setTimeout(holdOff, 3000);  /* never keep the page stale if the release is missed */
+}
+function holdOff(){
+  clearTimeout(S.holdTimer);
+  if (!S.hold) return;
+  S.hold = false;
+  if (S.renderWanted){ S.renderWanted = false; renderNow(); }
+}
+/* Released: let the click (dispatched after pointerup in the same task) run first, then rebuild. */
+function holdRelease(){ setTimeout(holdOff, 0); }
+document.addEventListener("pointerdown", holdOn, true);
+document.addEventListener("pointerup", holdRelease, true);
+document.addEventListener("pointercancel", holdRelease, true);
+document.addEventListener("keydown", function(e){ if (e.key === " " || e.key === "Enter") holdOn(e); }, true);
+document.addEventListener("keyup", function(e){ if (e.key === " " || e.key === "Enter") holdRelease(); }, true);
+function renderNow(){
   if (S.openNote) S.noteOpen[S.openNote] = true;
   var ds = list();
   var meta = S.meta || {};
@@ -1325,6 +1407,7 @@ function render(){
   if (activeId){ var a2 = document.getElementById(activeId); if (a2 && a2 !== active){ a2.focus(); try { if (selS != null) a2.setSelectionRange(selS, selE); } catch(e){} } }
   /* Toggles keep focus (they have ids). Opening the note, from its button or an escape button, moves focus into it. */
   if (S.openNote){ var n = document.getElementById("note-" + S.openNote); if (n && (!activeId || activeId === "notebtn-" + S.openNote)) n.focus({preventScroll:false}); S.openNote = null; }
+  if (S.focusNext){ var fn = S.focusNext; S.focusNext = null; fn(); }
   clampWhy();
   S.enter = null;
   refreshSendAnchor();
