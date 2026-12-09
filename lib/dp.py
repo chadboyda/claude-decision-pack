@@ -925,6 +925,13 @@ def lint_pack_face(pack, now=None):
                     now - parse_iso(r["answered_at"]) > dt.timedelta(hours=NOTE_HOURS):
                 errs.append(f"{did}: a note from {fmt_local(r['answered_at'])} was never acted on; do it, then resolve")
                 break
+        tw = d.get("todo_watch") or {}
+        settled = tw_settled(tw.get("ledger")) if isinstance(tw, dict) else None
+        if settled:
+            # the ask behind this card is already done in Todo Watch: asking again is how a settled item resurfaced
+            # (Todo Watch L1874, Dec 9 2026). Resolve the card instead
+            errs.append(f"{did}: Todo Watch {tw.get('ledger')} is already {settled}. Do not ask again: resolve this card "
+                        "(--status dropped --outcome \"already done\")")
         wb = d.get("written_by")
         if wb and wb != "main":
             va, ed = d.get("vetted_at"), d.get("version_at")
@@ -1349,6 +1356,32 @@ def resolve(project, did, status, text, choice_key=None, use_tw=True):
 def outcome_but_open(d):
     """A card with an outcome text whose status never closed (the old outcome command on a free-text answer)."""
     return is_open(d) and bool((d.get("outcome") or {}).get("result"))
+
+
+TW_SETTLED_RE = re.compile(r"^\s*L\d+ \[(done|dropped)\]")
+
+
+def tw_settled(ref):
+    """Why the Todo Watch row `ref` (L<n> or #N) is already settled, or None. Closed (done or dropped), or claimed done
+    with a receipt (`closed as: shipped|already_done` and `evidence:`): Todo Watch closes those on their receipt
+    (close on proof, Todo Watch 0.18.0). A card is never built on one. Unknown (no tw, an error) is None."""
+    if not ref or not tw_bin():
+        return None
+    try:
+        r = subprocess.run([tw_bin(), "task", "show", str(ref)], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    lines = (r.stdout or "").splitlines()
+    ev = next((ln.split("evidence:", 1)[1].strip() for ln in lines if ln.strip().startswith("evidence:")
+               and "·" not in ln.split("evidence:", 1)[1][:12]), "")
+    m = TW_SETTLED_RE.match(lines[0]) if lines else None
+    if m:
+        return f"closed ({m.group(1)})" + (f", evidence: {ev[:120]}" if ev else "")
+    if any(re.match(r"^\s*closed as: (shipped|already_done)\b", ln) for ln in lines) and ev:
+        return f"claimed done, evidence: {ev[:120]}"
+    return None
 
 
 def close_tw(d, words):
