@@ -395,6 +395,30 @@ class TestFreeTextAnswers(Base):
         dp.record("sample", "Q-1", None, kind="something_else", words="drop this", answered_at="2026-11-16T20:00:00Z")
         self.assertIn("task done L9 --reason already_done --evidence drop this", log.read_text())
 
+    def test_lint_refuses_a_card_on_a_settled_todo_watch_row(self):
+        """Todo Watch L1874 (Dec 9 2026): a row already claimed done with a receipt came back as a card. A card whose
+        Todo Watch row is closed, or claimed done with evidence, fails lint; an open row passes."""
+        fake = Path(self.tmp) / "tw"
+        fake.write_text("#!/bin/sh\ncase \"$3\" in\n"
+                        "L1) echo 'L1 [done] Ask Chad to verify the domain'; echo '  closed as: already_done';"
+                        " echo '  evidence: Stripe shows the domain verified';;\n"
+                        "L2) echo 'L2 [needs a person to confirm] Verify it'; echo '  closed as: shipped';"
+                        " echo '  evidence: PR 13040 merged and live';;\n"
+                        "L3) echo 'L3 [open] Pick the hero';;\n"
+                        "*) exit 1;;\nesac\n")
+        fake.chmod(0o755)
+        os.environ["DP_TW_BIN"] = str(fake)
+        self.assertIn("closed (done)", dp.tw_settled("L1"))
+        self.assertIn("Stripe shows", dp.tw_settled("L1"))
+        self.assertIn("claimed done, evidence: PR 13040", dp.tw_settled("L2"))
+        self.assertIsNone(dp.tw_settled("L3"))
+        self.assertIsNone(dp.tw_settled("L404"))
+        for ref, bad in (("L1", True), ("L2", True), ("L3", False)):
+            pack = dp.load_pack("sample")
+            dp.find(pack, "Q-1")["todo_watch"] = {"ledger": ref}
+            errs, _ = dp.lint_pack_face(pack)
+            self.assertEqual(any(f"Todo Watch {ref} is already" in e for e in errs), bad, (ref, errs))
+
     def test_dropped_card_with_open_todo_watch_is_unclosed(self):
         dp.resolve("sample", "Q-1", "dropped", "Not needed", use_tw=False)
         pack = dp.load_pack("sample")

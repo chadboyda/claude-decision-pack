@@ -32,6 +32,7 @@ For each candidate question:
 
 ### 2. Batch
 - One pack per project (`decision-pack init <project> --title "..."`). At most 5 open cards; the rest wait for the next send. One run that produces more than 5 cards merges or cuts them; two cards with the same pick reason are one card or none. Lint warns above 7 open cards and fails above 10.
+- Never make a card from work that is already done. From Todo Watch (`tw task list`), take only rows under WAITING ON YOU. Skip any row marked "claimed done (evidence: ...)" or listed under CLOSED WITH PROOF: a receipt closed it (Todo Watch 0.18.0). Store the row on the card (`decision-pack tw-link <project> --set Q-n --ledger L<n>`): lint fails a card whose row is closed or claimed done with evidence.
 - One card is one decision. Split bundled asks. Non-decisions (merge order, FYI) go in `fyi` as a picture with no buttons.
 - Send when the first card blocks work or at the end of the turn. At most one send per project per hour unless a card blocks urgent work.
 - `order`: quick, urgent cards first (cost of waiting ÷ time to decide).
