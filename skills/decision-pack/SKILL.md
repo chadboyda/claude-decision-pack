@@ -18,7 +18,7 @@ CLI: `decision-pack` (`${CLAUDE_PLUGIN_ROOT}/bin/decision-pack`, or `python3 -I 
 
 ### 1. Gate: act or ask (before any card)
 For each candidate question:
-1. `decision-pack check "<topic words>"`. It searches decisions.jsonl and, when configured, the decisions ledger, memory notes and the user's own turns in the last 21 days of transcripts. It prints the user's words, the date and the path.
+1. `decision-pack check "<topic words>"`. It searches decisions.jsonl, the title, body and outcome of every closed card in every `*/pack.json`, and, when configured, the decisions ledger, memory notes and the user's own turns in the last 21 days of transcripts. It prints the user's words, the date and the path. Put the same words in `history_check.topic`.
 2. Check live state yourself (PR merged, flag on, deploy done) and any other place the user may already have answered.
 3. Decide:
    - Already answered: do not ask. Act on it. Add a `done_without_asking` row: `{text, words, date_local, source}`.
@@ -28,7 +28,8 @@ For each candidate question:
    - A free fix exists later (filter at training time, a follow-up change, a switch we can turn off): never a card. Decide it.
    - Stale or moot (the date passed, the freeze ended, the thing shipped or was turned on): close it with the fact; never re-ask.
    - Only the user can decide, and the call is one of `why_you` money, price, checkout, taste, promise, one_way or policy: make a card.
-4. Write `history_check` `{searched, result, quote, quote_date_local, at}` on every card. Lint fails without it.
+4. Write `history_check` `{searched, result, topic, quote, quote_date_local, at}` on every card. Lint fails without it.
+5. `add` and `lint` run the check themselves, on the card's title and `history_check.topic`, against closed cards, decisions.jsonl and the ledger. They refuse a card the user already answered and show the earlier answer. Act on that answer. Only when a new fact makes it a new question, add the card with `--override-history` (it records `history_check.override_at`).
 
 ### 2. Batch
 - One pack per project (`decision-pack init <project> --title "..."`). At most 5 open cards; the rest wait for the next send. One run that produces more than 5 cards merges or cuts them; two cards with the same pick reason are one card or none. Lint warns above 7 open cards and fails above 10.

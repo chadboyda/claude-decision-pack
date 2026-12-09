@@ -4,7 +4,7 @@ Per pack (SPEC.md "Migration"):
   1. count decisions by status (and unclosed mirrors) before;
   2. rebuild store/responses/<id>.json from what is on disk, newest answer per card, preferring
      (a) outbox/read/responses/*.json (ArtifactData dumps), (b) outbox/responses-*.json (ingest),
-     (c) the newest decisions.jsonl row (source "log"; a default is not an answer and is skipped);
+     (c) the newest decisions.jsonl row (source "log"; a default, session or backfill row is not an answer and is skipped);
   3. leave every decision alone: only the `local` block is added and artifact_url becomes legacy_artifact_url;
   4. queue one `migrated` message for the answers sync would see as new (dp.is_unsynced, on any card; a row rebuilt
      from the log was recorded already and never counts), so the answers that stopped at the account switch reach a
@@ -70,7 +70,8 @@ def candidates(pdir, project):
             out[r["decision_id"]].append((1, r))
     newest = {}
     for row in dp.read_log():
-        if row.get("project") != project or not row.get("answered_at") or row.get("source") == "default":
+        if (row.get("project") != project or not row.get("answered_at")
+                or row.get("source") in ("default",) + dp.LOG_ONLY_SOURCES):
             continue
         cur = newest.get(row["id"])
         if not cur or dp.parse_iso(row["answered_at"]) >= dp.parse_iso(cur["answered_at"]):

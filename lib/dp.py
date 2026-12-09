@@ -46,7 +46,9 @@ OK_WORDS = {"ok", "okay", "k", "yes", "yep", "yeah", "sure", "nice", "looks good
             "go", "go ahead", "do it", "sounds good", "all good", "approved", "take all my picks"}
 NO_WORDS = {"no", "nope", "nah", "don't", "dont"}
 STOP = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "from", "with", "is", "it", "be", "at",
-        "this", "that", "we", "i", "you", "my", "our", "do", "does", "should", "would", "can", "now", "later"}
+        "this", "that", "we", "i", "you", "my", "our", "do", "does", "should", "would", "can", "now", "later",
+        "how", "many", "one", "not", "its", "own", "also", "are", "was", "has", "have", "any", "all", "each", "per",
+        "out", "into", "than", "then", "them", "they", "their", "what", "when", "which", "who", "why", "will", "but"}
 
 
 # ---------- paths and io ----------
@@ -370,10 +372,14 @@ def quotes_in(text):
     return [q for q in re.findall(r"[\"“]([^\"”]{8,240})[\"”]", text)]
 
 
-def search_log(st):
+def search_log(st, skip=None, body=True):
+    """Log rows matched on question, bluf, choice and outcome, plus the user's note unless body=False."""
+    keys = ("question", "bluf", "choice_label", "outcome") + (("words",) if body else ())
     hits = []
     for r in read_log():
-        text = " ".join(str(r.get(k) or "") for k in ("question", "choice_label", "words"))
+        if skip and (r.get("project"), r.get("id")) == skip:
+            continue
+        text = " ".join(str(r.get(k) or "") for k in keys)
         if line_score(text, st) >= needed(st):
             hits.append({"source": "decisions.jsonl", "path": str(log_path()), "date_local": r.get("answered_at_local"),
                          "words": r.get("words") or r.get("choice_label"), "text": r.get("question"),
@@ -495,12 +501,70 @@ def search_transcripts(st, days):
     return hits[:15]
 
 
-def check(topic, days=21, transcripts=True):
+BODY_KEYS = ("title", "bluf", "details_md", "context_md", "cost_of_wait", "impact", "unknowns")
+
+
+def card_body(d):
+    """The words a card asked: title and body (bluf, details, context and the brief fields)."""
+    parts = [str(d.get(k) or "") for k in BODY_KEYS]
+    ctx = d.get("context")
+    if isinstance(ctx, str):
+        parts.append(ctx)
+    elif isinstance(ctx, dict):
+        parts += [str(v) for v in ctx.values() if isinstance(v, (str, int, float))]
+    return " ".join(p for p in parts if p)
+
+
+def outcome_text(d):
+    """What was decided: the outcome label, its result text, the user's note and the chosen option's words."""
+    o = d.get("outcome") or {}
+    parts = [o.get("label"), o.get("result"), o.get("read_from")]
+    opt = option(d, o.get("choice_key")) if o.get("choice_key") else None
+    if opt:
+        parts += [opt.get("button"), opt.get("result")]
+    return " ".join(str(x) for x in parts if x)
+
+
+def search_packs(st, skip=None, body=True):
+    """Closed cards (decided, defaulted, dropped) in every pack of every home, matched on title, body and outcome
+    (body=False: title, bluf and outcome only, for matching one card's title against another's question).
+    An answer can live only in a pack.json (a card the session resolved), so the log alone misses it."""
+    hits = []
+    for home, pk in homed_packs():
+        for d in pk.get("decisions") or []:
+            if not isinstance(d, dict) or d.get("status") not in CLOSED_STATUSES:
+                continue
+            if skip and (pk["project"], d.get("id")) == skip:
+                continue
+            asked = card_body(d) if body else f"{d.get('title') or ''} {d.get('bluf') or ''}"
+            if line_score(asked + " " + outcome_text(d), st) < needed(st):
+                continue
+            o = d.get("outcome") or {}
+            words = o.get("label") or d.get("status")
+            if o.get("result") and o.get("result") != words:
+                words = f"{words}: {o['result']}"
+            hits.append({"source": "pack", "path": str(home / pk["project"] / "pack.json"),
+                         "date_local": o.get("decided_at_local"), "words": words,
+                         "text": f"{pk['project']} {d.get('id')} ({d.get('status')}): {d.get('title')}",
+                         "id": d.get("id"), "project": pk["project"], "choice_key": o.get("choice_key")})
+    return hits
+
+
+def answer_hits(st, skip=None, body=True):
+    """Recorded answers only: closed cards in packs, log rows (minus the cards the packs already gave) and
+    ledger rules. `skip` is (project, id) of the card being checked, so it never matches itself."""
+    packs = search_packs(st, skip, body)
+    in_packs = {(h["project"], h["id"]) for h in packs}
+    log = [h for h in search_log(st, skip, body) if (h.get("project"), h.get("id")) not in in_packs]
+    return packs + log + search_ledger(st)
+
+
+def check(topic, days=21, transcripts=True, skip=None):
     st = stems(topic)
-    hits = search_log(st) + search_ledger(st) + search_memory(st)
+    hits = answer_hits(st, skip) + search_memory(st)
     if transcripts:
         hits += search_transcripts(st, days)
-    searched = [str(log_path())]
+    searched = [str(log_path())] + [f"{h}/*/pack.json (closed cards)" for h in pack_homes()]
     if ledger_path():
         searched.append(str(ledger_path()))
     if memory_dir():
@@ -508,6 +572,49 @@ def check(topic, days=21, transcripts=True):
     if transcripts and transcripts_dir():
         searched.append(f"{transcripts_dir()}/*.jsonl (user turns, {days} days)")
     return {"topic": topic, "stems": st, "searched": searched, "hits": hits}
+
+
+def prior_answers(project, d):
+    """Earlier answers on this card's topic (its title, and history_check.topic when set): what `add` and `lint`
+    refuse a card on. A card the user let through with --override-history (history_check.override_at) has none."""
+    hc = d.get("history_check") if isinstance(d.get("history_check"), dict) else {}
+    if hc.get("override_at"):
+        return []
+    out, seen = [], set()
+    # The title is matched against other cards' questions (title, bluf, outcome); the topic words the session gave
+    # `check` (history_check.topic) against their whole body, as `check` does.
+    for topic, body in ((d.get("title"), False), (hc.get("topic"), True)):
+        st = stems(topic or "")
+        if not st:
+            continue
+        for h in answer_hits(st, (project, d.get("id")), body):
+            key = (h["source"], h.get("project"), h.get("id"), h.get("text"))
+            if key not in seen:
+                seen.add(key)
+                out.append(h)
+    return out
+
+
+def hit_line(h):
+    where = f"{h['project']} {h['id']}" if h.get("project") and h.get("id") else h["path"]
+    what = h.get("words") or ""
+    q = h.get("text")
+    return f"[{h['source']}] {where}, {h.get('date_local') or 'no date'}: {what}" + (f" | {q}" if q and q != what else "")
+
+
+def history_errors(pack):
+    """One lint error per open card that asks something already answered."""
+    errs = []
+    for d in pack.get("decisions") or []:
+        if not isinstance(d, dict) or not is_open(d):
+            continue
+        hits = prior_answers(pack.get("project", ""), d)
+        if hits:
+            errs.append(f"{d.get('id', '?')}: already answered on this topic, do not ask again: "
+                        + "; ".join(hit_line(h) for h in hits[:3])
+                        + ". Act on that answer and drop the card, or, if a new fact makes the question new, "
+                          "re-add it with --override-history")
+    return errs
 
 
 def exact_log_hit(d, project):
@@ -896,7 +1003,7 @@ def answered_rows(project, d):
     """Answers to this version of the card (or a newer one): log rows and saved page responses, of any kind."""
     v = d.get("version", 1)
     rows = [r for r in read_log() if r.get("project") == project and r.get("id") == d.get("id")
-            and r.get("source") != "default" and (r.get("decision_version") or 1) >= v]
+            and r.get("source") not in ("default",) + LOG_ONLY_SOURCES and (r.get("decision_version") or 1) >= v]
     try:
         resp = [r for r in store_responses(project) if r.get("decision_id") == d.get("id")
                 and (r.get("decision_version") or 1) >= v and (r.get("choice_key") or (r.get("note") or "").strip()
@@ -964,13 +1071,13 @@ def lint_pack_face(pack, now=None):
     return errs, warns
 
 
-def lint(pack, now=None):
+def lint(pack, now=None, override_history=False):
     """(errors, warnings). Face errors (lint_split) come first; publish --force never skips them."""
-    face, other, warns = lint_split(pack, now)
+    face, other, warns = lint_split(pack, now, override_history)
     return face + other, warns
 
 
-def lint_split(pack, now=None):
+def lint_split(pack, now=None, override_history=False):
     """(face errors, other errors, warnings). Face errors are the card-rules checks a person reads: they block
     publish even with --force. Other errors (pictures, files, schema) can be forced past."""
     face, fwarns = [], []
@@ -987,6 +1094,8 @@ def lint_split(pack, now=None):
                           f"{fe[0].split(': ', 1)[-1]}); rewrite it to card-rules.md and bump version")
     pe, pw = lint_pack_face(pack, now)
     face.extend(pe)
+    if not override_history:
+        face.extend(history_errors(pack))
     errors, warns = _lint_rest(pack)
     return face, errors, fwarns + pw + warns
 
@@ -1250,7 +1359,7 @@ def record(project, did, choice_key=None, kind="pick", source="page", words="", 
         die(f"{did} has no option {choice_key}")
     prev = last_choice(project, did)
     stale = bool(decision_version and decision_version < d.get("version", 1))
-    row = {"id": did, "project": project, "question": d.get("title"), "choice_key": choice_key,
+    row = {"id": did, "project": project, "question": d.get("title"), "bluf": d.get("bluf"), "choice_key": choice_key,
            "choice_label": opt.get("button") if opt else None,
            "rejected": [o["key"] for o in d.get("options") or [] if choice_key and o["key"] != choice_key],
            "kind": kind, "words": words, "regions": regions or [], "asset_ids": asset_ids or [], "source": source,
@@ -1269,10 +1378,7 @@ def record(project, did, choice_key=None, kind="pick", source="page", words="", 
     else:
         row_standing = False
     row["standing"] = row_standing
-    log = log_path(pack_dir(project).parent)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    with open(log, "a") as fh:
-        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    append_log(project, row)
     mirrors["log"] = True
     if decided:
         d["status"] = "defaulted" if source == "default" else "decided"
@@ -1345,12 +1451,50 @@ def resolve(project, did, status, text, choice_key=None, use_tw=True):
     note = next((r.get("words") for r in reversed(rows)
                  if r.get("kind") in ACTION_KINDS and (r.get("words") or "").strip()), None)
     close_card(d, status, text.strip(), iso(now_utc()), note, use_tw, opt, resolved_by="session")
+    append_log(project, closed_row(project, d, "session"))
     mirrors = d["mirrors"]
-    mirrors["log"] = mirrors.get("log") or bool(rows)
+    mirrors["log"] = True
     mirrors["page"] = bool(pack.get("local"))
     save_pack(pack)
     upd = page_update_file(pack, d)
     return {"id": did, "status": status, "outcome": d["outcome"], "page_update": str(upd)}
+
+
+LOG_ONLY_SOURCES = ("session", "backfill")  # rows that log an outcome, not an answer the user gave on a surface
+
+
+def closed_row(project, d, source):
+    """The log row for a closed card's outcome (a session resolve, or a backfill from pack.json)."""
+    o = d.get("outcome") or {}
+    when = o.get("decided_at") or d.get("synced_answer_at") or iso(now_utc())
+    ck = o.get("choice_key")
+    return {"id": d.get("id"), "project": project, "question": d.get("title"), "bluf": d.get("bluf"),
+            "choice_key": ck, "choice_label": o.get("label"),
+            "rejected": [x["key"] for x in d.get("options") or [] if ck and x.get("key") != ck],
+            "kind": d.get("status"), "words": o.get("read_from") or "", "outcome": o.get("result"),
+            "regions": [], "asset_ids": [], "source": source, "answered_at": when,
+            "answered_at_local": o.get("decided_at_local") or fmt_local(when),
+            "decision_version": d.get("version", 1), "standing": False, "changed_from": None}
+
+
+def append_log(project, row):
+    log = log_path(pack_dir(project).parent)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def backfill_log(dry_run=False):
+    """Append a log row for every closed card (decided, defaulted, dropped) in every pack that has none."""
+    have = {(r.get("project"), r.get("id")) for r in read_log()}
+    added = []
+    for _, pk in homed_packs():
+        for d in pk.get("decisions") or []:
+            if isinstance(d, dict) and d.get("status") in CLOSED_STATUSES and (pk["project"], d.get("id")) not in have:
+                if not dry_run:
+                    append_log(pk["project"], closed_row(pk["project"], d, "backfill"))
+                added.append(f"{pk['project']} {d.get('id')} ({d.get('status')}): {d.get('title')}")
+    return added
 
 
 def outcome_but_open(d):
@@ -2138,14 +2282,36 @@ def cmd_check(a):
     for h in res["hits"]:
         print(f"- [{h['source']}] {h.get('date_local') or 'no date'}: {h.get('words') or h.get('text')}")
         if h.get("text") and h.get("words"):
-            print(f"    rule: {h['text']}")
+            print(f"    {'card' if h['source'] == 'pack' else 'rule'}: {h['text']}")
         print(f"    {h['path']}")
+
+
+def cmd_backfill_log(a):
+    added = backfill_log(a.dry_run)
+    for line in added:
+        print(("would log " if a.dry_run else "logged ") + line)
+    print(f"{len(added)} closed card(s) {'missing from' if a.dry_run else 'added to'} decisions.jsonl")
 
 
 def cmd_add(a):
     pack = load_pack(a.project)
     d = read_json(a.file)
     prev = next((x for x in pack["decisions"] if x.get("id") == d.get("id")), None)
+    if isinstance(d, dict) and is_open(d):
+        hc = d.get("history_check") if isinstance(d.get("history_check"), dict) else None
+        if a.override_history:
+            if hc is not None:
+                hc["override_at"] = iso(now_utc())
+        else:
+            hits = prior_answers(a.project, d)
+            if hits:
+                print(f"refused {d.get('id')}: already answered on this topic, do not ask again:", file=sys.stderr)
+                for h in hits:
+                    print("  - " + hit_line(h), file=sys.stderr)
+                    print("    " + h["path"], file=sys.stderr)
+                print("Act on that answer. Only if a new fact makes the question new: "
+                      f"decision-pack add {a.project} {a.file} --override-history", file=sys.stderr)
+                sys.exit(1)
     if isinstance(d, dict):
         # Every card added from now on is held to the new face; older cards already in a pack keep loading.
         d.setdefault("card_format", schema.FACE_FORMAT)
@@ -2331,7 +2497,7 @@ def cmd_viewed(a):
 
 
 def cmd_lint(a):
-    errs, warns = lint(load_pack(a.project))
+    errs, warns = lint(load_pack(a.project), override_history=a.override_history)
     for w in warns:
         print("warning: " + w)
     for e in errs:
@@ -2982,9 +3148,13 @@ def main(argv=None):
     p = sub.add_parser("check", help="search what the user already decided")
     p.add_argument("topic"); p.add_argument("--days", type=int, default=21); p.add_argument("--json", action="store_true")
     p.add_argument("--no-transcripts", action="store_true"); p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("backfill-log", help="log every closed card that has no decisions.jsonl row (idempotent)")
+    p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_backfill_log)
     p = sub.add_parser("add", help="add or replace one decision from a JSON file")
     p.add_argument("project"); p.add_argument("file")
     p.add_argument("--written-by", help="the agent that drafted the card; publish waits for the main session's vet")
+    p.add_argument("--override-history", action="store_true",
+                   help="add the card although check finds an earlier answer (a new fact makes it a new question)")
     p.set_defaults(fn=cmd_add)
     p = sub.add_parser("vet", help="main session only: after a cold read of the face, mark agent-written cards vetted")
     p.add_argument("project"); p.add_argument("ids", nargs="+"); p.set_defaults(fn=cmd_vet)
@@ -3013,7 +3183,9 @@ def main(argv=None):
     p.add_argument("image", nargs="+"); p.set_defaults(fn=cmd_trim)
     p = sub.add_parser("viewed", help="mark a shot as Read by the session")
     p.add_argument("id"); p.add_argument("png"); p.add_argument("--project"); p.set_defaults(fn=cmd_viewed)
-    p = sub.add_parser("lint"); p.add_argument("project"); p.set_defaults(fn=cmd_lint)
+    p = sub.add_parser("lint"); p.add_argument("project")
+    p.add_argument("--override-history", action="store_true", help="skip the earlier-answer check for this run")
+    p.set_defaults(fn=cmd_lint)
     p = sub.add_parser("render", help="(artifact export only) lint, copy the page, write files map and seed batches")
     p.add_argument("project"); p.add_argument("--versions"); p.set_defaults(fn=cmd_render)
     p = sub.add_parser("export-artifact", help="the rare shared copy: claude.ai Artifact render + seed + capabilities")
