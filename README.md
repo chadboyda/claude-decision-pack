@@ -25,7 +25,7 @@ Spec: `SPEC.md`. How Claude runs it: `skills/decision-pack/SKILL.md`.
 - `lib/dpd.py` — the daemon: serves every pack, takes the page's answers, queues them for a session.
   `lib/store.py` — the storage both sides share (atomic writes, locks, versions, events, queue).
   `lib/daemon_ctl.py` — `ensure`, the monitor and the internal calls. `lib/migrate.py` — `migrate`.
-- `bin/decision-pack` → `lib/dp.py` — `init, check, add, shoot, mark, pair, crop, shrink, trim, viewed,
+- `bin/decision-pack` → `lib/dp.py` — `init, check, backfill-log, add, shoot, mark, pair, crop, shrink, trim, viewed,
   lint, vet, sweep, publish, url, open, sync, ingest, record, mirrored, outcome, due, status, sync-plan, tw-link,
   local, register, poll, sent, hook, ensure, serve, monitor, ctl, migrate, export-artifact` (and
   `render`, `seed` for an export). Stdlib plus Pillow; `shoot` needs Playwright with Chromium.

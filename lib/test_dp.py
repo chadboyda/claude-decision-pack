@@ -2,6 +2,7 @@
 
 python3 -m pytest -q lib/test_page.py lib/test_dp.py   (from the plugin root)
 """
+import contextlib
 import copy
 import io
 import json
@@ -554,7 +555,8 @@ class TestConfig(unittest.TestCase):
         os.environ["DECISION_PACK_HOME"] = str(self.tmp / "packs")
         os.environ["DP_TIMEZONE"] = "America/New_York"
         res = dp.check("reminder default date")
-        self.assertEqual(res["searched"], [str(self.tmp / "packs" / "decisions.jsonl")])
+        self.assertEqual(res["searched"], [str(self.tmp / "packs" / "decisions.jsonl")]
+                         + [f"{h}/*/pack.json (closed cards)" for h in dp.pack_homes()])
         self.assertEqual(res["hits"], [])
         pack = sample()
         dp.find(pack, "Q-1")["todo_watch"] = {"task": "#9", "ledger": "L77"}
@@ -697,6 +699,122 @@ class TestCheck(unittest.TestCase):
                 else:
                     os.environ[k] = v
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestPriorAnswers(Base):
+    """An answer that lives only in a pack.json is found by check, logged, and blocks a second ask."""
+
+    def old_pack(self, status="decided"):
+        """A closed card whose title has none of the topic words: only its body and outcome do."""
+        old = copy.deepcopy(self.pack)
+        old["project"], old["title"] = "old-calls", "Old calls"
+        d = old["decisions"][0]
+        d.update(id="Q-9", title="Reload the site's old AI debug traces?", status=status,
+                 bluf="I recommend B: skip it.",
+                 context_md="WHY THIS IS HERE\nLangfuse lost its traces. Backfill or no backfill.",
+                 outcome={"choice_key": "B", "label": "Skip", "by": "user", "decided_at": "2026-12-07T17:27:20Z",
+                          "decided_at_local": "Mon Dec 7 12:27 PM EST", "result": None})
+        old["decisions"] = [d]
+        dp.save_pack(old)
+        return old
+
+    def new_card(self, title="Backfill the old Langfuse traces?", topic=None):
+        d = copy.deepcopy(self.pack["decisions"][1])
+        d.update(id="Q-7", title=title)
+        if topic:
+            d["history_check"]["topic"] = topic
+        f = Path(self.tmp) / "q7.json"
+        f.write_text(json.dumps(d))
+        return f
+
+    def test_check_finds_card_only_in_pack(self):
+        self.old_pack()
+        self.assertFalse(Path(dp.log_path()).exists())
+        res = dp.check("langfuse backfill", transcripts=False)
+        packs = [h for h in res["hits"] if h["source"] == "pack"]
+        self.assertEqual([(h["project"], h["id"]) for h in packs], [("old-calls", "Q-9")])
+        self.assertEqual(packs[0]["words"], "Skip")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            dp.main(["check", "langfuse backfill", "--no-transcripts"])
+        self.assertIn("old-calls Q-9 (decided)", out.getvalue())
+        self.assertNotIn("No earlier answer found", out.getvalue())
+
+    def test_check_skips_open_cards_and_dedupes_log(self):
+        self.old_pack(status="open")
+        self.assertEqual([h for h in dp.check("langfuse backfill", transcripts=False)["hits"]], [])
+        self.old_pack()
+        dp.backfill_log()
+        hits = dp.check("langfuse backfill", transcripts=False)["hits"]
+        self.assertEqual([h["source"] for h in hits], ["pack"])  # the log row of the same card is not repeated
+
+    def test_resolve_appends_log_row(self):
+        dp.resolve("sample", "Q-1", "decided", "Set date it is", choice_key="A", use_tw=False)
+        rows = [r for r in dp.read_log() if r["id"] == "Q-1"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["source"], rows[0]["kind"], rows[0]["choice_key"], rows[0]["outcome"]),
+                         ("session", "decided", "A", "Set date it is"))
+        self.assertTrue(dp.find(dp.load_pack("sample"), "Q-1")["mirrors"]["log"])
+        # a session row is not the user's answer: answered_rows and migrate leave it out
+        self.assertEqual(dp.answered_rows("sample", dp.find(dp.load_pack("sample"), "Q-1"))[0], [])
+
+    def test_record_row_carries_bluf(self):
+        dp.record("sample", "Q-1", "A", source="page", words="go", use_tw=False)
+        self.assertEqual(dp.read_log()[-1]["bluf"], dp.find(self.pack, "Q-1")["bluf"])
+
+    def test_backfill_is_idempotent(self):
+        self.old_pack()
+        self.assertEqual(len(dp.backfill_log(dry_run=True)), 1)
+        self.assertFalse(Path(dp.log_path()).exists())
+        self.assertEqual(len(dp.backfill_log()), 1)
+        self.assertEqual(dp.backfill_log(), [])
+        row = dp.read_log()[0]
+        self.assertEqual((row["project"], row["id"], row["source"], row["choice_label"]), ("old-calls", "Q-9", "backfill", "Skip"))
+
+    def test_add_refuses_prior_answer_and_shows_it(self):
+        self.old_pack()
+        f = self.new_card(topic="langfuse backfill")
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(err):
+            dp.main(["add", "sample", str(f)])
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("old-calls Q-9", err.getvalue())
+        self.assertIn("Skip", err.getvalue())
+        self.assertIsNone(next((d for d in dp.load_pack("sample")["decisions"] if d["id"] == "Q-7"), None))
+
+    def test_add_matches_title_against_old_question(self):
+        self.old_pack()
+        f = self.new_card(title="Reload the old AI debug traces now?")
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            dp.main(["add", "sample", str(f)])
+
+    def test_override_history_adds_and_lint_respects_it(self):
+        self.old_pack()
+        f = self.new_card(topic="langfuse backfill")
+        with redirect_stdout(io.StringIO()):
+            dp.main(["add", "sample", str(f), "--override-history"])
+        d = dp.find(dp.load_pack("sample"), "Q-7")
+        self.assertTrue(d["history_check"]["override_at"])
+        self.assertFalse([e for e in self.lint_errors(dp.load_pack("sample")) if "already answered on this topic" in e])
+
+    def test_lint_refuses_open_card_with_prior_answer(self):
+        self.old_pack()
+        pack = dp.load_pack("sample")
+        dp.find(pack, "Q-2")["history_check"]["topic"] = "langfuse backfill"
+        errs = [e for e in self.lint_errors(pack) if "already answered on this topic" in e]
+        self.assertEqual(len(errs), 1)
+        self.assertTrue(errs[0].startswith("Q-2:") and "old-calls Q-9" in errs[0], errs)
+        self.assertFalse([e for e in dp.lint(pack, override_history=True)[0] if "already answered" in e])
+        dp.save_pack(pack)
+        out = io.StringIO()
+        with self.assertRaises(SystemExit) as cm, redirect_stdout(out):
+            dp.main(["lint", "sample"])
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("old-calls Q-9", out.getvalue())
+
+    def test_unrelated_cards_pass(self):
+        self.old_pack()
+        self.assertEqual(dp.history_errors(dp.load_pack("sample")), [])
 
 
 class TestSyncPlan(Base):
