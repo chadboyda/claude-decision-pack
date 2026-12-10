@@ -944,6 +944,8 @@ class TestReviewFixes(Base):
         self.assertFalse(dp.asks_in_chat("Done. 2 decisions for you: https://claude.ai/artifact/abc ?"))
         self.assertFalse(dp.asks_in_chat("Deployed and verified in prod."))
         res = dp.hook_stop({"last_assistant_message": "Which one do you prefer, A or B?"})
+        self.assertNotIn("unchanged", res["reason"])  # never tells the model to end the turn over other Stop notes
+        self.assertIn("act on any other Stop note", res["reason"])
         self.assertEqual(res["decision"], "block")
         self.assertIsNone(dp.hook_stop({"last_assistant_message": "Which one?", "stop_hook_active": True}))
         tp = Path(self.tmp) / "t.jsonl"
