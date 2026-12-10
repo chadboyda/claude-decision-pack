@@ -2890,7 +2890,7 @@ def hook_stop(hook_input):
             "reason": "decision-pack: your last message asks the user a question in chat. Questions for the user go through "
                       "the decision-pack skill (a card with a picture and answer buttons), never chat text. Build or "
                       "update the pack and end with one line plus the pack link. If it was not a question for the user, "
-                      "end the turn again unchanged."}
+                      "ignore this note and act on any other Stop note; with none, you may end the turn."}
 
 
 def cron_note_once(sid):
