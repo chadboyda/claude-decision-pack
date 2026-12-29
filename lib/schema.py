@@ -170,6 +170,9 @@ def validate_decision(d, where):
             for k in ("searched", "result", "at"):
                 if k not in hc:
                     errs.append(f"{where}.history_check.{k}: missing")
+            sr = hc.get("searched")
+            if "searched" in hc and not (isinstance(sr, list) and all(_str(x) for x in sr)):
+                errs.append(f"{where}.history_check.searched: must be a list of the places searched")
             if "result" in hc and hc["result"] not in HISTORY_RESULTS:
                 errs.append(f"{where}.history_check.result: must be none or doubtful")
             _maxlen(errs, f"{where}.history_check.new_fact", hc.get("new_fact"), 200)

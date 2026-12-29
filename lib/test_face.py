@@ -56,6 +56,14 @@ class FaceBase(unittest.TestCase):
 
 
 class TestSampleAndShapes(FaceBase):
+    def test_a_searched_value_that_is_not_a_list_fails_lint_and_still_serves_the_card(self):
+        # Dec 28: "searched": true made the server drop the whole pack, and the page said nothing was waiting
+        for bad in (True, "transcripts", {"a": 1}, [1]):
+            self.pack["decisions"][0]["history_check"]["searched"] = bad
+            self.assertTrue(any("history_check.searched" in e for e in schema.validate(self.pack)), bad)
+            card = dp.public_decision(self.pack["decisions"][0], served=True, pack=self.pack)
+            self.assertEqual(card["history_check"]["checked"], "")
+
     def test_sample_is_clean(self):
         self.assertEqual(schema.validate(self.pack), [])
         face, other, _ = dp.lint_split(self.pack)

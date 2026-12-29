@@ -1652,6 +1652,11 @@ def legacy_context(d):
             and not d.get("context") and not d.get("context_md"))
 
 
+def _str_list(v):
+    """A hand-written pack can hold any type here. Anything but a list of strings shows as nothing, so it never blanks the page."""
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
 def public_decision(d, served=False, pack=None):
     keep = ("id", "order", "version", "title", "bluf", "door", "gate", "default_key", "default_at", "default_at_local",
             "cost_of_wait", "impact", "unknowns", "details_md", "details_summary", "no_visual_reason", "context",
@@ -1677,7 +1682,7 @@ def public_decision(d, served=False, pack=None):
     hc = d.get("history_check") or {}
     out["history_check"] = {"result": hc.get("result"), "quote": hc.get("quote"), "quote_date_local": hc.get("quote_date_local"),
                             "quote_choice_key": hc.get("quote_choice_key"), "new_fact": hc.get("new_fact"),
-                            "checked": ", ".join(os.path.basename(x.rstrip("/*. ")) or x for x in hc.get("searched") or []),
+                            "checked": ", ".join(os.path.basename(x.rstrip("/*. ")) or x for x in _str_list(hc.get("searched"))),
                             "at_local": fmt_local(hc["at"]) if hc.get("at") else None}
     return out
 
